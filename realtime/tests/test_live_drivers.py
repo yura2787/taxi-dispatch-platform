@@ -12,6 +12,7 @@ from app import config, redis_keys
 from app.services.drivers import DriverStatus, DriverStore, LiveDriver, LiveDrivers, Outcome
 from tests.factories import CENTRE, NOW_MS, make_live_driver
 from tests.invariants import assert_driver_invariants
+from tests.redis_spy import READ_COMMANDS, spy_on
 
 KYIV = (50.4501, 30.5234)
 
@@ -190,12 +191,14 @@ class TestRaces:
 
     @pytest.mark.parametrize("count", [2, 4, 5], ids=["one batch", "two full", "partial last"])
     async def test_drivers_are_read_in_batches(self, redis, store, monkeypatch, count):
-        monkeypatch.setattr(config, "SNAPSHOT_READ_BATCH", 2)
+        batch = 2
+        monkeypatch.setattr(config, "SNAPSHOT_READ_BATCH", batch)
         # Driver 1 has no point: skipped inside the first batch, so a reply paired with
         # the wrong driver would show.
         await make_live_driver(redis, store, driver_id=1, place=None)
         for driver_id in range(2, count + 1):
             await make_live_driver(redis, store, driver_id=driver_id)
+        spy = spy_on(redis, monkeypatch)
 
         live = await store.live_drivers()
 
@@ -203,16 +206,24 @@ class TestRaces:
         assert live.online == count
         # The GEO counts are read once, not once per batch.
         assert live.available == count - 1
+        # Really in batches: one pipeline per batch, the GEO counts only in the first.
+        geo_counts = ["ZCARD"] * len(config.TARIFFS)
+        hmgets = [["HMGET"] * min(batch, count - start) for start in range(0, count, batch)]
+        assert spy.pipelines == [geo_counts + hmgets[0], *hmgets[1:]]
 
 
 class TestReadOnly:
-    async def test_reading_changes_nothing_in_redis(self, redis, store):
+    async def test_reading_changes_nothing_in_redis(self, redis, store, monkeypatch):
         await make_live_driver(redis, store, driver_id=1)
         await make_live_driver(redis, store, driver_id=2, place=KYIV)
         await make_live_driver(redis, store, driver_id=3, connected=False)
         await make_live_driver(redis, store, driver_id=4, place=None)
         before = await dump(redis)
+        spy = spy_on(redis, monkeypatch)
 
         await store.live_drivers()
+        sent = list(spy.commands)  # before the dump below adds its own
 
         assert await dump(redis) == before
+        # Stricter than the dump: no write, TTL change or PUBLISH was even sent.
+        assert sent and set(sent) <= READ_COMMANDS

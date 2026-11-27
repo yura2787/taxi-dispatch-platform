@@ -132,6 +132,19 @@ class TestShutdown:
 
         assert closed == ["redis"]
 
+    async def test_startup_failing_after_the_loop_started_still_stops_it_first(
+        self, closed, monkeypatch
+    ):
+        # The last startup step fails: the loop is already running and must not
+        # outlive the clients it reads through.
+        monkeypatch.setattr(main, "warn_if_dev_auth", crash)
+
+        with pytest.raises(AppCrashed):
+            async with lifespan(app):
+                pass  # pragma: no cover - startup fails before the app runs
+
+        assert closed == ["snapshots", "osrm", "redis"]
+
     async def test_failing_close_does_not_skip_the_next_one(self, closed, monkeypatch):
         fail_to_close_osrm(monkeypatch)
 
