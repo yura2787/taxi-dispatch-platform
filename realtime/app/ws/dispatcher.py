@@ -39,17 +39,12 @@ from app.schemas.ws import (
     PongMessage,
 )
 from app.ws.broadcaster import SnapshotBroadcaster, SnapshotSlot, TooManySubscribers
-from app.ws.common import WsClose, authenticate, close_socket, receive_raw
+from app.ws.common import SHARED_ERROR_TEXT, WsClose, authenticate, close_socket, receive_raw
 from app.ws.limits import RateVerdict, TokenBucket
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-_ERROR_TEXT = {
-    ErrorCode.ALREADY_AUTHENTICATED: "this connection is already authenticated",
-    ErrorCode.RATE_LIMITED: "too many messages; slow down",
-}
 
 
 @router.websocket("/rt/ws/dispatcher")
@@ -75,8 +70,8 @@ class DispatcherSession:
     async def run(self) -> None:
         await self._websocket.accept()
         try:
-            await self._handshake()
-            await self._serve()
+            slot = await self._handshake()
+            await self._serve(slot)
         except WsClose as close:
             await self._close(close.code, close.reason)
         except WebSocketDisconnect:
@@ -92,7 +87,7 @@ class DispatcherSession:
     # Handshake
     # ------------------------------------------------------------------
 
-    async def _handshake(self) -> None:
+    async def _handshake(self) -> SnapshotSlot:
         principal = await authenticate(
             self._websocket, self._rate, role=Role.ADMIN, parse=parse_dispatcher_message
         )
@@ -107,12 +102,13 @@ class DispatcherSession:
             self._slot = self._broadcaster.subscribe()
         except TooManySubscribers:
             raise WsClose(CloseCode.TRY_AGAIN_LATER, "too many dispatcher connections") from None
+        return self._slot
 
     # ------------------------------------------------------------------
     # Serving
     # ------------------------------------------------------------------
 
-    async def _serve(self) -> None:
+    async def _serve(self, slot: SnapshotSlot) -> None:
         """Send snapshots and answer messages until the connection ends.
 
         Two things are awaited at once: the client's next message and the next
@@ -124,14 +120,14 @@ class DispatcherSession:
         """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + config.WS_IDLE_TIMEOUT_S
-        receive: asyncio.Task | None = None
-        snapshot: asyncio.Task | None = None
+        receive: asyncio.Task[str | bytes] | None = None
+        snapshot: asyncio.Task[str] | None = None
         try:
             while True:
                 if receive is None:
                     receive = asyncio.create_task(receive_raw(self._websocket))
                 if snapshot is None:
-                    snapshot = asyncio.create_task(self._slot.wait())
+                    snapshot = asyncio.create_task(slot.wait())
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     raise WsClose(CloseCode.IDLE, "no messages for too long")
@@ -199,7 +195,7 @@ class DispatcherSession:
             ) from None
 
     async def _error(self, code: ErrorCode) -> None:
-        await self._send_text(ErrorMessage.build(code, _ERROR_TEXT[code]).model_dump_json())
+        await self._send_text(ErrorMessage.build(code, SHARED_ERROR_TEXT[code]).model_dump_json())
 
     async def _close(self, code: CloseCode, reason: str) -> None:
         # A socket that took no snapshot may not take the close frame either: the

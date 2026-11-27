@@ -226,7 +226,7 @@ class TestTick:
         assert json.loads(await taken(slot)) == json.loads(expected)
 
     async def test_tick_without_pages_keeps_nothing_for_the_next_one(self, broadcaster, store):
-        # Not ticking without pages is the loop's job (next commit), not tick's.
+        # Not ticking without pages is the loop's job (run), not tick's.
         assert await broadcaster.tick() is True
 
         assert store.reads == 1
