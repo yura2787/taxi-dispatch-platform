@@ -1,12 +1,12 @@
 codecov:
   notify:
-    # Every commit uploads 4 reports (core-tests, realtime-tests, osrm-tests,
-    # simulator-tests). Without this, statuses are computed from the first one, and
-    # the missing services look like a coverage drop until the rest arrive.
-    after_n_builds: 4
+    # Every commit uploads 5 reports (core-tests, realtime-tests, osrm-tests,
+    # simulator-tests, frontend). Without this, statuses are computed from the first
+    # one, and the missing services look like a coverage drop until the rest arrive.
+    after_n_builds: 5
 
 comment:
-  after_n_builds: 4
+  after_n_builds: 5
 
 coverage:
   status:
@@ -22,14 +22,16 @@ coverage:
         target: auto
         threshold: 2%
 
-# Report paths are relative to each service (config/health.py, app/main.py);
-# prefix them with the service folder instead of letting Codecov guess.
+# Report paths are relative to each service (config/health.py, app/main.py,
+# src/router.jsx); prefix them with the service folder instead of letting Codecov
+# guess.
 fixes:
   - "config/::core/config/"
   - "apps/::core/apps/"
   - "conftest.py::core/conftest.py"
   - "app/::realtime/app/"
   - "sim/::simulator/sim/"
+  - "src/::frontend/src/"
 
 # One flag per service, so each has its own coverage on codecov.io. Reports with
 # the same flag are merged: realtime is uploaded by both the unit and OSRM jobs.
@@ -43,3 +45,6 @@ flags:
   simulator:
     paths:
       - simulator/
+  frontend:
+    paths:
+      - frontend/
