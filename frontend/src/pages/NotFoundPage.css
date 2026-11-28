@@ -1,0 +1,47 @@
+/* ============================================================
+   NOT FOUND — 404 screen for an unknown URL
+   ============================================================ */
+.nf {
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 14vh var(--pad) var(--pad);
+  text-align: center;
+}
+
+.nf-code {
+  font-family: var(--mono);
+  font-size: 56px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 3px;
+  color: var(--accent);
+}
+
+.nf-t {
+  margin-top: 18px;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.nf-s {
+  margin-top: 8px;
+  color: var(--fg2);
+}
+
+/* Full-width button on a phone: an easy target for the thumb. */
+.nf-cta {
+  display: flex;
+  flex-direction: column;
+  margin-top: 24px;
+}
+
+@media (min-width: 640px) {
+  .nf-code {
+    font-size: 72px;
+  }
+
+  .nf-cta {
+    flex-direction: row;
+    justify-content: center;
+  }
+}

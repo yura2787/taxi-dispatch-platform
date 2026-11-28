@@ -20,4 +20,16 @@ describe('routes', () => {
       screen.getByRole('heading', { level: 1, name: 'RideFlow' })
     ).toBeInTheDocument();
   });
+
+  it('shows the not found page with a link home for an unknown url', () => {
+    renderAt('/abc');
+
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Сторінку не знайдено' })
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'На головну' })).toHaveAttribute(
+      'href',
+      '/'
+    );
+  });
 });
