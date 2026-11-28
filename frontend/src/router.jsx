@@ -1,5 +1,6 @@
 import { createBrowserRouter } from 'react-router-dom';
 
+import ErrorBoundary from './components/ErrorBoundary.jsx';
 import HomePage from './pages/HomePage.jsx';
 import NotFoundPage from './pages/NotFoundPage.jsx';
 
@@ -12,8 +13,10 @@ import NotFoundPage from './pages/NotFoundPage.jsx';
 export const routes = [
   {
     // Pathless root: it adds no URL segment and no UI of its own (only an
-    // implicit <Outlet />), just one shared parent for every page, the place
-    // for what all of them need (the error screen).
+    // implicit <Outlet />), just one shared parent for every page. Its
+    // errorElement is what any page below falls back to when it crashes,
+    // instead of leaving a blank screen.
+    errorElement: <ErrorBoundary />,
     children: [
       { path: '/', element: <HomePage /> },
       // Catch-all: any URL no route above matches.
