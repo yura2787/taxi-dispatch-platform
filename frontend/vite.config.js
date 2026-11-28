@@ -1,8 +1,11 @@
 import { defineConfig } from "vite";
-import react from "@vitejs/plugin-react";
+import react, { reactCompilerPreset } from "@vitejs/plugin-react";
+import babel from "@rolldown/plugin-babel";
 
 export default defineConfig({
-  plugins: [react()],
+  // React Compiler memoizes components and hooks at build time, so
+  // hand-written useMemo / useCallback / React.memo are rarely needed.
+  plugins: [react(), babel({ presets: [reactCompilerPreset()] })],
   server: {
     host: "0.0.0.0",
     port: 5173,
