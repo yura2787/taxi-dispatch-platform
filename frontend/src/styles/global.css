@@ -1,0 +1,142 @@
+/* =============================================================
+   RideFlow — global styles
+   Imported once in main.jsx, after variables.css.
+   Contains: reset, base typography, selection and focus,
+   buttons (.btn, .btn-primary).
+   Mobile-first: base rules target narrow screens; wider layouts
+   are added with @media (min-width: ...).
+   The document scrolls normally: a page that needs the whole
+   viewport (the dispatcher map) sets its own height (100dvh).
+   ============================================================= */
+
+/* ── Reset ──────────────────────────────────────────────────── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body,
+h1,
+h2,
+h3,
+h4,
+p,
+pre,
+figure {
+  margin: 0;
+}
+
+html {
+  /* Keep iOS from enlarging text on its own after a rotation. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+img {
+  max-width: 100%;
+  height: auto;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+/* Links in running text keep their underline, so they are told apart from
+   the text around them by more than colour. .btn links drop it below. */
+a {
+  color: var(--accent);
+  text-underline-offset: 2px;
+}
+
+/* ── Base typography ────────────────────────────────────────── */
+body {
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--ui);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+code,
+pre {
+  font-family: var(--mono);
+}
+
+/* ── Selection and focus ────────────────────────────────────── */
+::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+/* Keyboard focus only: a mouse click does not leave a ring behind. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ── Buttons ────────────────────────────────────────────────── */
+/* Also used on links (<Link className="btn">), hence the inline-flex. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  /* 44px: the minimum comfortable touch target on a phone. */
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-sm);
+  background: var(--card-2);
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color 0.14s,
+    border-color 0.14s;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--fg3);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.btn-primary:hover:not(:disabled) {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+}
+
+/* ── Reduced motion ─────────────────────────────────────────── */
+/* Near-zero durations rather than `none`: animations still reach their end
+   state and fire animationend/transitionend, they just do not move. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
