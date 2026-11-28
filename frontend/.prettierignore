@@ -1,2 +1,7 @@
+# Build output and the coverage report: generated files nobody edits by hand.
+# Prettier does not read .gitignore, so a local `vitest run --coverage` would
+# otherwise leave `make lint` failing on the generated HTML report.
 dist
+coverage
+# Written by npm, not by people.
 package-lock.json
