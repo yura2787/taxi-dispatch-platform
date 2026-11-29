@@ -11,7 +11,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest",
-    "test:run": "vitest run --coverage"
+    "test:run": "vitest run && vitest run --coverage --mode coverage"
   },
   "dependencies": {
     "react": "^19.3.1",

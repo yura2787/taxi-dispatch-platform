@@ -3,10 +3,21 @@ import { defineConfig } from 'vite';
 import react, { reactCompilerPreset } from '@vitejs/plugin-react';
 import babel from '@rolldown/plugin-babel';
 
-export default defineConfig({
-  // React Compiler memoizes components and hooks at build time, so
-  // hand-written useMemo / useCallback / React.memo are rarely needed.
-  plugins: [react(), babel({ presets: [reactCompilerPreset()] })],
+export default defineConfig(({ mode }) => ({
+  plugins: [
+    react(),
+    // React Compiler memoizes components and hooks at build time, so
+    // hand-written useMemo / useCallback / React.memo are rarely needed.
+    //
+    // Off only in mode "coverage" (`npm run test:run` passes --mode
+    // coverage to its second run): the compiler adds memo-cache sentinel
+    // checks and a dev-only hot-reload cache reset to every component, and
+    // coverage would count their never-taken branches against our lines.
+    // The compiler is meant to keep behaviour unchanged, but that is not a
+    // guarantee, so the first run of `test:run` executes the same tests on
+    // compiled code, as it ships.
+    mode !== 'coverage' && babel({ presets: [reactCompilerPreset()] }),
+  ],
   server: {
     host: '0.0.0.0',
     port: 5173,
@@ -32,4 +43,4 @@ export default defineConfig({
       exclude: ['src/**/*.test.{js,jsx}', 'src/test/**', 'src/main.jsx'],
     },
   },
-});
+}));
