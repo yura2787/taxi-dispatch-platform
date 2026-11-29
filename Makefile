@@ -85,10 +85,13 @@ check-osrm-map:
 	fi
 
 # Realtime tests use a separate Redis DB so they never touch dev data in DB 0.
+# Frontend tests, as in lint: `run --build` gives a fresh container on a fresh
+# image, so node_modules always matches package.json.
 test:
 	docker compose exec -e DJANGO_SETTINGS_MODULE=config.settings.test django pytest
 	docker compose exec -e REDIS_URL=redis://redis:6379/15 realtime pytest
 	docker compose --profile sim run --rm --no-deps --build simulator pytest
+	docker compose run --rm --no-deps --build frontend npm run test:run
 
 # `run` (not `exec`) gives a fresh container, so node_modules always matches package.json.
 lint:

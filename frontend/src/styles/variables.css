@@ -1,0 +1,62 @@
+/* =============================================================
+   RideFlow — design tokens
+   The only place colours are defined, along with the shared fonts,
+   radii and spacing. Components use these variables and never
+   hard-code a colour,
+   so a light theme can later be added here, by overriding the
+   same names, without touching any component.
+   ============================================================= */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --bg: #0d0f14;
+  --card: #13161f;
+  --card-2: #1a1e2a;
+  --border: #232838;
+  --border-2: #2e3448;
+
+  /* Accent — taxi yellow. Text on it uses --on-accent. */
+  --accent: #facc15;
+  --accent-hover: #fde047;
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --on-accent: #0d0f14;
+
+  /* Text. Contrast on --bg: --fg 15.9:1 (main copy), --fg2 7.4:1
+     (secondary copy). --fg3 is 3.6:1, below WCAG AA for text, so it is
+     only for disabled states, borders on hover and decoration. */
+  --fg: #e8eaf0;
+  --fg2: #9aa1b2;
+  --fg3: #646b7d;
+
+  /* Driver statuses — the same set as DriverStatus in
+     realtime/app/services/drivers.py. Green and orange look alike to
+     colour-blind users, so a status is never shown by colour alone:
+     it always comes with a label, an icon or a shape. */
+  --st-available: #22c55e;
+  --st-offered: #f97316;
+  --st-on-trip: #3b82f6;
+  --st-offline: #6b7280;
+  --st-available-soft: color-mix(in srgb, var(--st-available) 14%, transparent);
+  --st-offered-soft: color-mix(in srgb, var(--st-offered) 14%, transparent);
+  --st-on-trip-soft: color-mix(in srgb, var(--st-on-trip) 14%, transparent);
+  --st-offline-soft: color-mix(in srgb, var(--st-offline) 14%, transparent);
+
+  /* Feedback */
+  --danger: #ef4444;
+  --danger-soft: color-mix(in srgb, var(--danger) 14%, transparent);
+  --success: #22c55e;
+  --success-soft: color-mix(in srgb, var(--success) 14%, transparent);
+
+  /* Fonts — system stacks only: no third-party requests, works offline. */
+  --ui: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, monospace;
+
+  /* Shape */
+  --r: 10px;
+  --r-sm: 7px;
+
+  /* Spacing */
+  --pad: 16px;
+  --gap: 10px;
+}

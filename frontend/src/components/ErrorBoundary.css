@@ -1,0 +1,76 @@
+/* ============================================================
+   ERROR BOUNDARY — full-screen crash fallback (no shared layout)
+   ============================================================ */
+/* The card is centred with auto margins rather than by alignment: when it
+   outgrows the viewport (a long dev error on a phone) the margins collapse
+   and the page scrolls from the top, while centring would push its head
+   above the scroll origin. */
+.eb {
+  min-height: 100dvh;
+  display: flex;
+  padding: var(--pad);
+}
+
+.eb-card {
+  width: 100%;
+  max-width: 440px;
+  margin: auto;
+  padding: 28px var(--pad);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--card);
+  text-align: center;
+}
+
+.eb-mark {
+  width: 44px;
+  height: 44px;
+  margin: 0 auto 14px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  font-family: var(--mono);
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.eb-t {
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.eb-s {
+  margin-top: 8px;
+  color: var(--fg2);
+}
+
+.eb-dev {
+  margin-top: 16px;
+  padding: 10px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-sm);
+  background: var(--card-2);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Stacked full-width buttons on a phone, side by side from 640px. */
+.eb-cta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  margin-top: 20px;
+}
+
+@media (min-width: 640px) {
+  .eb-cta {
+    flex-direction: row;
+    justify-content: center;
+  }
+}
