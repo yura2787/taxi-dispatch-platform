@@ -1,0 +1,16 @@
+/* ============================================================
+   DISPATCHER MAP — the base map, filling its parent
+   ============================================================ */
+.dmap {
+  position: absolute;
+  inset: 0;
+}
+
+/* Leaflet needs a sized container; the background shows until the tiles
+   arrive (and where there are none, past the edge of the world). */
+.dmap .leaflet-container {
+  width: 100%;
+  height: 100%;
+  background: var(--card-2);
+  font-family: var(--ui);
+}
