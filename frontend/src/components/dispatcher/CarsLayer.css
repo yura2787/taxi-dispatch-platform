@@ -1,0 +1,72 @@
+/* ============================================================
+   CARS — the markers of drivers on the dispatcher map
+   Built by carIcon.js: one markup with every shape, and classes on
+   the marker element that pick the shape and colour of a status.
+   ============================================================ */
+
+/* A block, so it does not sit on a text baseline inside Leaflet's marker;
+   visible overflow, so the arrow's outline is not cut at the edge. */
+.car__svg {
+  display: block;
+  overflow: visible;
+}
+
+/* The colour of a status; the SVG paints with currentColor. */
+.car--available {
+  color: var(--st-available);
+}
+
+.car--offered {
+  color: var(--st-offered);
+}
+
+.car--on-trip {
+  color: var(--st-on-trip);
+}
+
+/* Only the shape of the car's own status is drawn. */
+.car__shape {
+  display: none;
+  fill: currentColor;
+  /* A dark rim keeps every shape readable on the light map tiles. */
+  stroke: var(--bg);
+  stroke-width: 1.5;
+}
+
+.car--available .car__shape--available,
+.car--offered .car__shape--offered,
+.car--on-trip .car__shape--on-trip {
+  display: inline;
+}
+
+/* Where the car is heading. It turns around the centre of the marker,
+   which is the car's position. */
+.car__arrow {
+  fill: currentColor;
+  stroke: var(--bg);
+  stroke-width: 1;
+  stroke-linejoin: round;
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+}
+
+.car--no-heading .car__arrow {
+  display: none;
+}
+
+/* The connection dropped (the server still lists the car until the reaper
+   takes it offline): the same shape, so its status still reads, but grey,
+   faint and dashed, so it does not look alive. The fading is on the SVG,
+   not on the marker element, whose inline opacity Leaflet owns. */
+.car--offline {
+  color: var(--st-offline);
+}
+
+.car--offline .car__svg {
+  opacity: 0.75;
+}
+
+.car--offline .car__shape {
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
+}

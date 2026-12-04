@@ -1,6 +1,7 @@
 import { createBrowserRouter } from 'react-router-dom';
 
 import ErrorBoundary from './components/ErrorBoundary.jsx';
+import DispatcherPage from './pages/DispatcherPage.jsx';
 import HomePage from './pages/HomePage.jsx';
 import NotFoundPage from './pages/NotFoundPage.jsx';
 
@@ -19,6 +20,7 @@ export const routes = [
     errorElement: <ErrorBoundary />,
     children: [
       { path: '/', element: <HomePage /> },
+      { path: '/dispatcher', element: <DispatcherPage /> },
       // Catch-all: any URL no route above matches.
       { path: '*', element: <NotFoundPage /> },
     ],
