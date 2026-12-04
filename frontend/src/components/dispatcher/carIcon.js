@@ -23,7 +23,9 @@ import './CarsLayer.css';
 const SIZE = 28;
 
 // The arrow comes last, so where it meets a shape's corner it is on top.
-const MARKUP =
+// Exported for the legend, which shows the very same shapes with the same
+// classes, so the two can never drift apart.
+export const CAR_MARKUP =
   `<svg class="car__svg" viewBox="0 0 28 28" width="${SIZE}" height="${SIZE}" aria-hidden="true" focusable="false">` +
   '<circle class="car__shape car__shape--available" cx="14" cy="14" r="7"/>' +
   '<path class="car__shape car__shape--offered" d="M14 6.5 L21.5 14 L14 21.5 L6.5 14 Z"/>' +
@@ -62,7 +64,7 @@ export function createCarIcon() {
     // Replaces Leaflet's default 'leaflet-div-icon' (a white box). No heading
     // yet: no arrow pointing north by mistake.
     className: 'car car--no-heading',
-    html: MARKUP,
+    html: CAR_MARKUP,
     iconSize: [SIZE, SIZE],
     iconAnchor: [SIZE / 2, SIZE / 2],
   });

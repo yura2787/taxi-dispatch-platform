@@ -1,5 +1,7 @@
 import CarsLayer from '../components/dispatcher/CarsLayer.jsx';
 import DispatcherMap from '../components/dispatcher/DispatcherMap.jsx';
+import Legend from '../components/dispatcher/Legend.jsx';
+import StatsPanel from '../components/dispatcher/StatsPanel.jsx';
 import { useDispatcherFeed } from '../hooks/useDispatcherFeed.js';
 import { useDispatcherStore } from '../store/dispatcherStore.js';
 import './DispatcherPage.css';
@@ -23,7 +25,9 @@ export default function DispatcherPage() {
         <CarsLayer motion={motion} />
       </DispatcherMap>
 
-      <section className="dp-panel" aria-labelledby="dp-title">
+      {/* Focusable: on a short screen the panel scrolls inside (see the
+          CSS), and the keyboard must be able to scroll it too. */}
+      <section className="dp-panel" aria-labelledby="dp-title" tabIndex={0}>
         <h1 id="dp-title" className="dp-t">
           Диспетчерська
         </h1>
@@ -33,6 +37,8 @@ export default function DispatcherPage() {
             карті видно лише в режимі розробки.
           </p>
         ) : null}
+        <StatsPanel />
+        <Legend />
       </section>
     </main>
   );

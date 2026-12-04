@@ -1,0 +1,57 @@
+/* ============================================================
+   STATS — the four counters of the dispatcher panel
+   ============================================================ */
+/* Phone (and any short screen, such as a phone on its side): one compact
+   row, so the panel over the map stays short and the city stays in view.
+   A screen both wide and tall: two by two, larger. */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 10px 0 0;
+}
+
+/* The name first in the markup (dt before dd, as a list should read), the
+   number on top on screen. */
+.stats-item {
+  display: flex;
+  flex-direction: column-reverse;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--card-2);
+}
+
+.stats-label {
+  color: var(--fg2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.stats-value {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  /* Digits of equal width: the numbers change every 2 s and must not jiggle. */
+  font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 768px) and (min-height: 600px) {
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--gap);
+    margin-top: 12px;
+  }
+
+  .stats-item {
+    padding: 8px 10px;
+  }
+
+  .stats-label {
+    font-size: 13px;
+  }
+
+  .stats-value {
+    font-size: 20px;
+  }
+}

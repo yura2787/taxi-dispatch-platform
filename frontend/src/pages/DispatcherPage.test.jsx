@@ -51,6 +51,16 @@ describe('DispatcherPage', () => {
     );
   });
 
+  it('shows the counters and the legend in its panel', () => {
+    render(<DispatcherPage />);
+
+    expect(screen.getByText('Онлайн')).toBeInTheDocument();
+    expect(screen.getByText('У дорозі')).toBeInTheDocument();
+    expect(
+      screen.getByRole('group', { name: 'Позначення' })
+    ).toBeInTheDocument();
+  });
+
   it('draws the cars of the feed on the map', async () => {
     const { container } = render(<DispatcherPage />);
 
@@ -69,8 +79,12 @@ describe('DispatcherPage', () => {
     );
 
     // The marker is the cars layer's own DOM: there is no role to find it by.
+    // Looked for in Leaflet's marker pane only: the legend draws the same
+    // shapes with the same classes.
     await waitFor(() =>
-      expect(container.querySelector('.car--available')).not.toBeNull()
+      expect(
+        container.querySelector('.leaflet-marker-pane .car--available')
+      ).not.toBeNull()
     );
   });
 
