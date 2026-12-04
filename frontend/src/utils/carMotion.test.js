@@ -381,6 +381,46 @@ describe('createMotion', () => {
     expect(second.get(1)).toBe(firstCar);
   });
 
+  // ---------------------------------------------------------------------
+  // Settling
+  // ---------------------------------------------------------------------
+
+  it('puts every moving car on its target at once when settled', () => {
+    const motion = motionWithCar({ heading: 0 });
+    motion.applySnapshot([makeDriver({ ...NEAR, heading: 90 })], 0);
+
+    motion.settle();
+
+    expect(carAt(motion, CAR_MOTION_MS / 4)).toMatchObject({
+      ...NEAR,
+      heading: 90,
+      settled: true,
+    });
+  });
+
+  it('starts the next move from the target it settled on, not from mid-way', () => {
+    const motion = motionWithCar();
+    motion.applySnapshot([makeDriver(NEAR)], 0);
+    motion.settle();
+    motion.sample(CAR_MOTION_MS / 4);
+
+    const further = { lat: NEAR.lat + 0.001, lon: NEAR.lon };
+    motion.applySnapshot([makeDriver(further)], CAR_MOTION_MS / 4);
+
+    // Without settle() the engine would still think the car was a quarter of
+    // the way from START, and the marker would jump back there.
+    expect(carAt(motion, CAR_MOTION_MS / 4)).toMatchObject(NEAR);
+  });
+
+  it('changes nothing for cars that were already on their targets', () => {
+    const motion = motionWithCar();
+    const before = carAt(motion, 0);
+
+    motion.settle();
+
+    expect(carAt(motion, 1000)).toEqual(before);
+  });
+
   it('has no cars before the first snapshot', () => {
     const motion = createMotion();
 

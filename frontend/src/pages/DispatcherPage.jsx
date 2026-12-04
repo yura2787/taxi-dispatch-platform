@@ -1,3 +1,4 @@
+import CarsLayer from '../components/dispatcher/CarsLayer.jsx';
 import DispatcherMap from '../components/dispatcher/DispatcherMap.jsx';
 import { useDispatcherFeed } from '../hooks/useDispatcherFeed.js';
 import { useDispatcherStore } from '../store/dispatcherStore.js';
@@ -12,14 +13,15 @@ import './DispatcherPage.css';
  * opened and the page says why.
  */
 export default function DispatcherPage() {
-  // Returns the cars' motion engine, which the cars layer of the map will
-  // read; until that layer exists, the page only needs the feed running.
-  useDispatcherFeed();
+  // The motion engine: the cars layer reads it on every frame, outside React.
+  const motion = useDispatcherFeed();
   const noToken = useDispatcherStore((state) => state.status === 'no_token');
 
   return (
     <main className="dp">
-      <DispatcherMap />
+      <DispatcherMap>
+        <CarsLayer motion={motion} />
+      </DispatcherMap>
 
       <section className="dp-panel" aria-labelledby="dp-title">
         <h1 id="dp-title" className="dp-t">

@@ -6,11 +6,12 @@ import { render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 
 import { routes } from './router.jsx';
+import { createMotion } from './utils/carMotion.js';
 
 // The dispatcher page would open a real WebSocket; which page a URL shows is
-// all this file is about.
+// all this file is about. Its map still needs a motion engine to read.
 vi.mock('./hooks/useDispatcherFeed.js', () => ({
-  useDispatcherFeed: () => {},
+  useDispatcherFeed: () => createMotion(),
 }));
 
 function renderAt(path) {

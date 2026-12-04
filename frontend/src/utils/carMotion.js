@@ -51,6 +51,11 @@ export const TELEPORT_M = 500;
  *       snapshot. Not a reason to skip a marker on its own: a parked car can
  *       still change status, so the map goes by rev.
  *
+ *   settle()
+ *     Ends every move at once: each car is on its target, and the next
+ *     snapshot starts from there. For a tab back from the background, whose
+ *     map should show where the cars are, not replay where they were.
+ *
  * sample() runs every frame for up to a thousand cars, so it allocates
  * nothing, and a car that has arrived costs nothing until the next snapshot.
  * The price is aliasing, which the caller must respect:
@@ -162,7 +167,15 @@ export function createMotion() {
     return views;
   }
 
-  return { applySnapshot, sample };
+  function settle() {
+    for (const car of cars.values()) {
+      car.from = car.to;
+      // The next sample() puts the car on its target once, then skips it.
+      car.done = false;
+    }
+  }
+
+  return { applySnapshot, sample, settle };
 }
 
 // How far along its move a car is, 0..1. A car whose target is where it

@@ -1,19 +1,25 @@
 // DispatcherPage: what the dispatcher sees at /dispatcher. The snapshot feed
-// is mocked (it is covered by useDispatcherFeed.test.js); the map is the real
-// Leaflet one, which jsdom can build even though it has no layout.
+// is mocked (it is covered by useDispatcherFeed.test.js) and hands out a real
+// motion engine; the map is the real Leaflet one, which jsdom can build even
+// though it has no layout.
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 
 import { useDispatcherStore } from '../store/dispatcherStore.js';
+import { createMotion } from '../utils/carMotion.js';
 import DispatcherPage from './DispatcherPage.jsx';
 
 const feed = vi.hoisted(() => ({ useDispatcherFeed: vi.fn() }));
 
 vi.mock('../hooks/useDispatcherFeed.js', () => feed);
 
+let motion;
+
 describe('DispatcherPage', () => {
   beforeEach(() => {
     useDispatcherStore.getState().reset();
+    motion = createMotion();
+    feed.useDispatcherFeed.mockReturnValue(motion);
   });
 
   afterEach(() => {
@@ -42,6 +48,29 @@ describe('DispatcherPage', () => {
     expect(screen.getByRole('link', { name: 'OpenStreetMap' })).toHaveAttribute(
       'href',
       'https://www.openstreetmap.org/copyright'
+    );
+  });
+
+  it('draws the cars of the feed on the map', async () => {
+    const { container } = render(<DispatcherPage />);
+
+    motion.applySnapshot(
+      [
+        {
+          id: 1,
+          lat: 48.29,
+          lon: 25.94,
+          heading: 0,
+          status: 'available',
+          connected: true,
+        },
+      ],
+      performance.now()
+    );
+
+    // The marker is the cars layer's own DOM: there is no role to find it by.
+    await waitFor(() =>
+      expect(container.querySelector('.car--available')).not.toBeNull()
     );
   });
 
