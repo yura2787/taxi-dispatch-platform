@@ -14,3 +14,9 @@
   background: var(--card-2);
   font-family: var(--ui);
 }
+
+/* Stale data: every car is dimmed at once, by one property on Leaflet's
+   marker pane rather than on a thousand markers. */
+.dmap--stale .leaflet-marker-pane {
+  opacity: 0.4;
+}

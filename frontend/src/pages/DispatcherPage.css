@@ -36,11 +36,6 @@
   font-weight: 700;
 }
 
-.dp-note {
-  margin-top: 6px;
-  color: var(--fg2);
-}
-
 /* Wide screen: a floating card in the top left corner (the zoom buttons are
    top right). */
 @media (min-width: 768px) {

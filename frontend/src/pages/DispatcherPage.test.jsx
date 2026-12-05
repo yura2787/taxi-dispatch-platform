@@ -23,6 +23,9 @@ describe('DispatcherPage', () => {
   });
 
   afterEach(() => {
+    // Here, not at the end of a test: a failed assertion must not leave the
+    // fake clock running for the tests after it.
+    vi.useRealTimers();
     feed.useDispatcherFeed.mockReset();
   });
 
@@ -114,5 +117,32 @@ describe('DispatcherPage', () => {
     render(<DispatcherPage />);
 
     expect(screen.queryByText(/етапі 2/)).not.toBeInTheDocument();
+  });
+
+  it('shows the state of the connection in its panel', () => {
+    render(<DispatcherPage />);
+
+    act(() => useDispatcherStore.getState().setStatus('live'));
+
+    expect(screen.getByRole('status')).toHaveTextContent("На зв'язку");
+  });
+
+  it('dims the cars and says how old the data is once it went stale', () => {
+    vi.useFakeTimers();
+    const { container } = render(<DispatcherPage />);
+    act(() =>
+      useDispatcherStore.getState().applySnapshot({
+        serverMs: 1,
+        drivers: [],
+        skipped: 0,
+        stats: { online: 0, available: 0, searching: 0, inProgress: 0 },
+      })
+    );
+
+    act(() => vi.advanceTimersByTime(8000));
+
+    expect(screen.getByText(/Дані 8 с тому/)).toBeInTheDocument();
+    // The dimming is a class on the map's own wrapper: no role to find it by.
+    expect(container.querySelector('.dmap--stale')).not.toBeNull();
   });
 });

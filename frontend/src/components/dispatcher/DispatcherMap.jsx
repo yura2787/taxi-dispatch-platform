@@ -25,10 +25,17 @@ const MAX_BOUNDS = latLngBounds(SERVICE_AREA).pad(MAX_BOUNDS_PAD);
  *
  * Zoom buttons sit top right: the dispatcher's panel takes the top left
  * corner on a wide screen.
+ *
+ * `stale`: the data is old (see useSnapshotAge), so the cars are dimmed. They
+ * stay on the map where they were last seen; the panel says how old that is.
  */
-export default function DispatcherMap({ children }) {
+export default function DispatcherMap({ stale = false, children }) {
   return (
-    <div className="dmap" role="region" aria-label="Карта міста з машинами">
+    <div
+      className={stale ? 'dmap dmap--stale' : 'dmap'}
+      role="region"
+      aria-label="Карта міста з машинами"
+    >
       <MapContainer
         bounds={SERVICE_AREA}
         maxBounds={MAX_BOUNDS}

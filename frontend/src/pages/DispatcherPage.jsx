@@ -1,9 +1,10 @@
 import CarsLayer from '../components/dispatcher/CarsLayer.jsx';
+import ConnectionStatus from '../components/dispatcher/ConnectionStatus.jsx';
 import DispatcherMap from '../components/dispatcher/DispatcherMap.jsx';
 import Legend from '../components/dispatcher/Legend.jsx';
 import StatsPanel from '../components/dispatcher/StatsPanel.jsx';
 import { useDispatcherFeed } from '../hooks/useDispatcherFeed.js';
-import { useDispatcherStore } from '../store/dispatcherStore.js';
+import { useSnapshotAge } from '../hooks/useSnapshotAge.js';
 import './DispatcherPage.css';
 
 /**
@@ -12,16 +13,18 @@ import './DispatcherPage.css';
  *
  * The page keeps the snapshot feed open while it is mounted. Without a token
  * (any build but the dev one, until login arrives in stage 2) no socket is
- * opened and the page says why.
+ * opened and the connection status says why.
  */
 export default function DispatcherPage() {
   // The motion engine: the cars layer reads it on every frame, outside React.
   const motion = useDispatcherFeed();
-  const noToken = useDispatcherStore((state) => state.status === 'no_token');
+  // One clock for both places that care how old the data is: the banner in
+  // the panel and the dimmed cars on the map.
+  const { ageMs, stale } = useSnapshotAge();
 
   return (
     <main className="dp">
-      <DispatcherMap>
+      <DispatcherMap stale={stale}>
         <CarsLayer motion={motion} />
       </DispatcherMap>
 
@@ -31,12 +34,7 @@ export default function DispatcherPage() {
         <h1 id="dp-title" className="dp-t">
           Диспетчерська
         </h1>
-        {noToken ? (
-          <p className="dp-note">
-            Вхід для диспетчерів з&apos;явиться на етапі 2. Поки що машини на
-            карті видно лише в режимі розробки.
-          </p>
-        ) : null}
+        <ConnectionStatus ageMs={ageMs} stale={stale} />
         <StatsPanel />
         <Legend />
       </section>
