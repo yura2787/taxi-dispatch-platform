@@ -1,0 +1,22 @@
+/* ============================================================
+   DISPATCHER MAP — the base map, filling its parent
+   ============================================================ */
+.dmap {
+  position: absolute;
+  inset: 0;
+}
+
+/* Leaflet needs a sized container; the background shows until the tiles
+   arrive (and where there are none, past the edge of the world). */
+.dmap .leaflet-container {
+  width: 100%;
+  height: 100%;
+  background: var(--card-2);
+  font-family: var(--ui);
+}
+
+/* Stale data: every car is dimmed at once, by one property on Leaflet's
+   marker pane rather than on a thousand markers. */
+.dmap--stale .leaflet-marker-pane {
+  opacity: 0.4;
+}

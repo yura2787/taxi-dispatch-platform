@@ -1,0 +1,48 @@
+/* ============================================================
+   DISPATCHER — full-screen map with a panel over it
+   ============================================================ */
+/* The whole viewport for the map (the document itself scrolls normally,
+   see global.css); dvh, so mobile browser bars do not cut it off. */
+.dp {
+  position: relative;
+  /* vh first, for browsers without dvh (Safari before 15.4). */
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+/* Phone: a card along the bottom, over the map. It stops above the map's
+   bottom edge, where Leaflet keeps the OpenStreetMap attribution, which must
+   stay visible: 28px clears its one line of 12px text with room to spare.
+   However much the panel holds, it never takes more than half the map and
+   scrolls inside instead. z-index: above Leaflet's panes (400) and level
+   with its controls (1000), which it never overlaps. */
+.dp-panel {
+  position: absolute;
+  z-index: 1000;
+  left: var(--gap);
+  right: var(--gap);
+  bottom: 28px;
+  max-height: 50%;
+  overflow-y: auto;
+  padding: 12px var(--pad);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--card);
+}
+
+.dp-t {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+/* Wide screen: a floating card in the top left corner (the zoom buttons are
+   top right). */
+@media (min-width: 768px) {
+  .dp-panel {
+    top: var(--gap);
+    right: auto;
+    bottom: auto;
+    width: 300px;
+  }
+}
