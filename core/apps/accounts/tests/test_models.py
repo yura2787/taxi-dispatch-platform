@@ -1,4 +1,7 @@
-"""The custom user model: email login, roles, who may be staff, and its migrations."""
+"""The custom user model (email login, roles, who may be staff), the passenger
+profile, and the migrations."""
+
+from decimal import Decimal
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -6,7 +9,7 @@ from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
 
-from apps.accounts.models import Role, User
+from apps.accounts.models import PaymentMethod, Role, User
 from factories import DEFAULT_PASSWORD, make_dispatcher, make_user
 
 
@@ -238,3 +241,31 @@ class TestNames:
 def test_every_model_change_has_a_migration():
     # Exits with an error if makemigrations would generate anything.
     call_command("makemigrations", "--check", "--dry-run", verbosity=0)
+
+
+@pytest.mark.django_db
+class TestPassengerProfile:
+    def test_new_passenger_starts_with_top_rating_and_cash(self, passenger):
+        profile = passenger.passenger_profile
+
+        assert profile.rating_avg == Decimal("5.00")
+        assert profile.rating_count == 0
+        assert profile.default_payment_method == PaymentMethod.CASH
+
+    @pytest.mark.parametrize("rating", [Decimal("0.99"), Decimal("5.01")])
+    def test_rating_outside_one_to_five_is_rejected_by_the_database(self, passenger, rating):
+        profile = passenger.passenger_profile
+        profile.rating_avg = rating
+
+        with pytest.raises(IntegrityError), transaction.atomic():
+            profile.save()
+
+    @pytest.mark.parametrize("rating", [Decimal("1.00"), Decimal("5.00")])
+    def test_rating_on_the_bounds_is_accepted(self, passenger, rating):
+        profile = passenger.passenger_profile
+        profile.rating_avg = rating
+
+        profile.save()  # no IntegrityError
+
+    def test_profile_is_shown_by_the_passenger_email(self, passenger):
+        assert str(passenger.passenger_profile) == f"Passenger profile of {passenger.email}"

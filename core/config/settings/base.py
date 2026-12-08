@@ -16,6 +16,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "django.contrib.gis",
     "apps.accounts",
+    "apps.drivers",
 ]
 
 # Set together with the first migration of apps.accounts, before any other one is

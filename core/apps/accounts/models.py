@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
@@ -88,3 +90,39 @@ class User(AbstractUser):
     def full_name(self):
         """First and last name, without a stray space if one is missing."""
         return self.get_full_name()
+
+
+class PaymentMethod(models.TextChoices):
+    CASH = "cash", "Cash"
+    CARD = "card", "Card"
+
+
+class PassengerProfile(models.Model):
+    """What a passenger has beyond the account; exactly one per passenger.
+
+    Made together with the user by services.register_passenger, never by a signal:
+    one transaction, and the role decides which profile a user gets.
+    """
+
+    user = models.OneToOneField(
+        User, primary_key=True, on_delete=models.CASCADE, related_name="passenger_profile"
+    )
+    # Average of the ratings drivers gave; a new passenger starts at the top.
+    rating_avg = models.DecimalField(max_digits=3, decimal_places=2, default=Decimal("5.00"))
+    rating_count = models.PositiveIntegerField(default=0)
+    # Card payments arrive with Stripe (stage 7); until then every trip is cash.
+    default_payment_method = models.CharField(
+        max_length=8, choices=PaymentMethod, default=PaymentMethod.CASH
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(rating_avg__gte=Decimal("1.00"))
+                & models.Q(rating_avg__lte=Decimal("5.00")),
+                name="accounts_passengerprofile_rating_avg_range",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Passenger profile of {self.user}"
