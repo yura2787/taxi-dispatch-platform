@@ -11,3 +11,13 @@ that needs a specific user or a richer object just overrides it locally.
 Objects a test builds several of, or at a specific moment, come from
 ``make_<model>(...)`` functions in ``factories.py`` rather than from fixtures.
 """
+
+import pytest
+
+from factories import make_admin
+
+
+@pytest.fixture
+def admin_user(db):
+    """A superuser with role admin (shadows pytest-django's own ``admin_user``)."""
+    return make_admin()

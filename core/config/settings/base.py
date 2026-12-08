@@ -15,7 +15,13 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "django.contrib.gis",
+    "apps.accounts",
 ]
+
+# Set together with the first migration of apps.accounts, before any other one is
+# applied: foreign keys of admin, auth and every later app point at this table, so
+# swapping the user model afterwards means moving those keys by hand.
+AUTH_USER_MODEL = "accounts.User"
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
