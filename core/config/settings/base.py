@@ -15,6 +15,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "django.contrib.gis",
+    "rest_framework",
     "apps.accounts",
     "apps.drivers",
 ]
@@ -92,3 +93,17 @@ STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# The JSON API (everything under /api/). Only the Django admin uses sessions, so the
+# API needs no CSRF protection: it is authenticated by a header, not a cookie.
+REST_FRAMEWORK = {
+    # Nobody is authenticated until JWT authentication is added with the tokens.
+    "DEFAULT_AUTHENTICATION_CLASSES": [],
+    # Closed by default; public views (registration, login) say AllowAny themselves.
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    # JSON only: no browsable API with HTML forms, no form-encoded bodies.
+    "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
+    "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
+    # Every error as {"error": {"code", "message", "details"?}}.
+    "EXCEPTION_HANDLER": "apps.accounts.exceptions.exception_handler",
+}
