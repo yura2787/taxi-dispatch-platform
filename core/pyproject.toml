@@ -8,6 +8,7 @@ dependencies = [
     "gunicorn>=26.2,<27",
     "argon2-cffi>=25.1,<26",
     "djangorestframework>=3.18,<4",
+    "cryptography>=46,<52",
 ]
 
 [dependency-groups]
