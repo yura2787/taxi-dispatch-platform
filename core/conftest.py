@@ -13,8 +13,15 @@ Objects a test builds several of, or at a specific moment, come from
 """
 
 import pytest
+from rest_framework.test import APIClient
 
 from factories import make_admin, make_driver, make_passenger
+
+
+@pytest.fixture
+def api_client():
+    """A DRF client without credentials."""
+    return APIClient()
 
 
 @pytest.fixture
