@@ -97,6 +97,12 @@ class RefreshToken(tokens.RefreshToken):
         return token
 
 
+def token_pair(user):
+    """``{"access", "refresh"}`` for ``user``, with claims from their current state."""
+    refresh = RefreshToken.for_user(user)
+    return {"access": str(refresh.access_token), "refresh": str(refresh)}
+
+
 class JWTAuthentication(authentication.JWTAuthentication):
     """simplejwt's authentication where every failure is an invalid token.
 

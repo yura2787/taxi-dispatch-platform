@@ -1,8 +1,9 @@
+from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError
-from rest_framework import serializers
+from rest_framework import exceptions, serializers
 from rest_framework.fields import get_error_detail
 
 from apps.drivers.models import DriverProfile
@@ -12,6 +13,20 @@ from .models import PassengerProfile, User, phone_validator
 EMAIL_TAKEN = "A user with this email already exists."
 
 
+def encodable_text(value):
+    """Refuses a lone surrogate ("\\ud800"): valid JSON, but no UTF-8 for the database
+    or the hasher, which would fail with a 500."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise serializers.ValidationError("Enter valid text.", code="invalid") from None
+
+
+TEXT = [encodable_text]
+
+INVALID_CREDENTIALS = "The email or the password is incorrect."
+
+
 class RegisterSerializer(serializers.Serializer):
     """The body of a registration; which kind of account it makes is the view's choice.
 
@@ -19,13 +34,15 @@ class RegisterSerializer(serializers.Serializer):
     ignored, so nobody can register as an admin or a dispatcher.
     """
 
-    email = serializers.EmailField(max_length=254)
+    email = serializers.EmailField(max_length=254, validators=TEXT)
     # Kept exactly as typed: a space is a legitimate part of a password. Capped so a
     # huge body cannot keep the hasher busy.
-    password = serializers.CharField(write_only=True, trim_whitespace=False, max_length=128)
-    first_name = serializers.CharField(max_length=150)
-    last_name = serializers.CharField(max_length=150)
-    phone = serializers.CharField(max_length=16, validators=[phone_validator])
+    password = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=128, validators=TEXT
+    )
+    first_name = serializers.CharField(max_length=150, validators=TEXT)
+    last_name = serializers.CharField(max_length=150, validators=TEXT)
+    phone = serializers.CharField(max_length=16, validators=[*TEXT, phone_validator])
 
     def validate_email(self, value):
         email = User.objects.normalize_email(value)
@@ -58,6 +75,34 @@ class RegisterSerializer(serializers.Serializer):
                     {"email": [serializers.ErrorDetail(EMAIL_TAKEN, code="email_taken")]}
                 ) from None
             raise
+
+
+class LoginSerializer(serializers.Serializer):
+    """Email and password; ``validated_data["user"]`` is who they belong to.
+
+    An unknown email, a wrong password and a deactivated account get one and the same
+    answer, and take the same time: ModelBackend hashes the password even when no
+    user has the email. So the user is looked up by authenticate() alone; a lookup of
+    our own before it would answer an unknown email faster and give it away.
+    """
+
+    # Not an EmailField: a malformed email is just one more unknown email. A missing or
+    # blank field is still a 400: it is about the shape of the request, not about
+    # any account.
+    email = serializers.CharField(max_length=254, validators=TEXT)
+    password = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=128, validators=TEXT
+    )
+
+    def validate(self, attrs):
+        user = authenticate(
+            self.context.get("request"),
+            email=User.objects.normalize_email(attrs["email"]),
+            password=attrs["password"],
+        )
+        if user is None:
+            raise exceptions.AuthenticationFailed(INVALID_CREDENTIALS)
+        return {"user": user}
 
 
 class PassengerProfileSerializer(serializers.ModelSerializer):

@@ -1,14 +1,20 @@
 """Thin API views: serializers validate, services do the work."""
 
+from django.contrib.auth.models import update_last_login
+from django.utils.decorators import method_decorator
+from django.views.decorators.debug import sensitive_post_parameters
 from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import services
-from .serializers import ProfileSerializer, RegisterSerializer
+from .serializers import LoginSerializer, ProfileSerializer, RegisterSerializer
+from .tokens import JWTAuthentication, token_pair
 
 
+# Error reports (the debug page, mail to admins, an error tracker) mask the password.
+@method_decorator(sensitive_post_parameters("password"), name="dispatch")
 class RegisterView(APIView):
     """Creates an account and answers with its profile, without tokens: tokens are
     issued only by the login, one rate-limited place."""
@@ -31,3 +37,24 @@ class RegisterPassengerView(RegisterView):
 
 class RegisterDriverView(RegisterView):
     register = staticmethod(services.register_driver)
+
+
+@method_decorator(sensitive_post_parameters("password"), name="dispatch")
+class LoginView(APIView):
+    """Email and password for a pair of tokens; the one place that issues them."""
+
+    permission_classes = [AllowAny]
+    # Public: a stale token left in the client's headers must not block the login.
+    authentication_classes = []
+
+    def post(self, request):
+        serializer = LoginSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        user = serializer.validated_data["user"]
+        update_last_login(None, user)
+        return Response(token_pair(user))
+
+    def get_authenticate_header(self, request):
+        # Without authenticators DRF would turn the failed login's 401 into a 403;
+        # the challenge names the scheme the issued tokens are used with.
+        return JWTAuthentication().authenticate_header(request)

@@ -1,5 +1,6 @@
 """Registration API: a passenger or a driver signs up and gets their profile back."""
 
+import json
 from datetime import datetime
 from unittest import mock
 
@@ -218,6 +219,15 @@ class TestInvalidRegistration:
         response = api_client.post(PASSENGER_URL, sign_up())  # multipart, not JSON
 
         assert response.status_code == status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
+
+    @pytest.mark.parametrize("field", ["email", "password", "first_name", "last_name", "phone"])
+    def test_lone_surrogate_is_a_validation_error_not_a_500(self, api_client, field):
+        body = json.dumps(sign_up(**{field: "x\ud800"}), ensure_ascii=True)
+
+        response = api_client.post(PASSENGER_URL, body, content_type="application/json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "invalid" in field_codes(response, field)
 
     def test_broken_json_is_invalid_json(self, api_client):
         response = api_client.post(PASSENGER_URL, '{"email": ', content_type="application/json")

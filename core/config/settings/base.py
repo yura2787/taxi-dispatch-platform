@@ -70,6 +70,10 @@ DATABASES = {
     }
 }
 
+# ModelBackend, but an account without a usable password costs a hash like any other
+# failed login, so the time of the answer does not single it out.
+AUTHENTICATION_BACKENDS = ["apps.accounts.backends.EmailBackend"]
+
 # The first hasher hashes new passwords; the rest only verify older hashes, and
 # Django rehashes such a password with the first one at the next successful login.
 # Argon2 is memory-hard, so guessing leaked hashes on GPUs costs far more than PBKDF2.
