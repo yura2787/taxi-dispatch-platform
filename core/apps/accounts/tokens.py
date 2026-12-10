@@ -19,14 +19,25 @@ An access token cannot be revoked: a deactivated user or a changed role keeps th
 old one for up to its 15 minutes. Neither keys nor tokens are ever written to logs.
 """
 
+import logging
+
 import jwt
+from django.contrib.auth import get_user_model
+from django.db import IntegrityError, transaction
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt import authentication, tokens
 from rest_framework_simplejwt.backends import TokenBackend
-from rest_framework_simplejwt.exceptions import InvalidToken
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from rest_framework_simplejwt.settings import api_settings
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
 
 from .keys import key_id
+
+logger = logging.getLogger(__name__)
+
+
+class ReusedToken(TokenError):
+    """A refresh token that was already used: rotated, raced or logged out."""
 
 
 class KidTokenBackend(TokenBackend):
@@ -74,6 +85,14 @@ class AccessToken(tokens.AccessToken):
 class RefreshToken(tokens.RefreshToken):
     access_token_class = AccessToken
 
+    def check_blacklist(self):
+        # simplejwt's own check, with its own error: a reused refresh token can be
+        # someone else's stolen copy, so it is worth telling apart in the log. Runs
+        # after the signature check, so jti and user_id are genuine.
+        jti = self.payload[api_settings.JTI_CLAIM]
+        if BlacklistedToken.objects.filter(token__jti=jti).exists():
+            raise ReusedToken("Token is blacklisted")
+
     def get_token_backend(self):
         return token_backend
 
@@ -101,6 +120,62 @@ def token_pair(user):
     """``{"access", "refresh"}`` for ``user``, with claims from their current state."""
     refresh = RefreshToken.for_user(user)
     return {"access": str(refresh.access_token), "refresh": str(refresh)}
+
+
+def rotate_refresh(raw_refresh):
+    """A new pair for a refresh token, which is blacklisted: each one works once.
+
+    Not simplejwt's refresh serializer, which copies role and name from the old token
+    (a role changed by an admin would live on for 7 days), fails with a 500 for a
+    deleted user and lets two simultaneous refreshes with one token both succeed.
+    Raises InvalidToken (401 token_invalid) for anything but a live refresh token of
+    an active user.
+    """
+    try:
+        # Checks the signature, exp, iss, aud, the type and the blacklist.
+        refresh = RefreshToken(raw_refresh)
+    except ReusedToken as exc:
+        _log_reuse(raw_refresh)
+        raise InvalidToken(str(exc)) from exc
+    except TokenError as exc:
+        raise InvalidToken(str(exc)) from exc
+
+    user = _active_user(refresh.get(api_settings.USER_ID_CLAIM))
+    if user is None:
+        raise InvalidToken("The user of the token is deleted or deactivated.")
+
+    with transaction.atomic():
+        outstanding, _ = refresh.outstand()
+        try:
+            with transaction.atomic():
+                # create, not get_or_create: of two requests that both got past the
+                # blacklist check above, the second one breaks the unique token_id.
+                BlacklistedToken.objects.create(token=outstanding)
+        except IntegrityError as exc:
+            _log_reuse(raw_refresh)
+            raise InvalidToken("Token is blacklisted") from exc
+        # Claims from the user as they are now, not copied from the old token. If
+        # this fails, the blacklisting above is rolled back with it.
+        return token_pair(user)
+
+
+def _active_user(user_id):
+    # The claim is signed by us, so a bad one is a bug, but still a 401, not a 500.
+    try:
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    return get_user_model()._default_manager.filter(pk=user_id, is_active=True).first()
+
+
+def _log_reuse(raw_refresh):
+    # The token's ids, never the token itself.
+    claims = jwt.decode(raw_refresh, options={"verify_signature": False})
+    logger.warning(
+        "Reused refresh token: jti=%s user_id=%s",
+        claims.get(api_settings.JTI_CLAIM),
+        claims.get(api_settings.USER_ID_CLAIM),
+    )
 
 
 class JWTAuthentication(authentication.JWTAuthentication):

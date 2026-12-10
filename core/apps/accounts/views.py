@@ -9,7 +9,12 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import services
-from .serializers import LoginSerializer, ProfileSerializer, RegisterSerializer
+from .serializers import (
+    LoginSerializer,
+    ProfileSerializer,
+    RefreshTokenSerializer,
+    RegisterSerializer,
+)
 from .tokens import JWTAuthentication, token_pair
 
 
@@ -39,13 +44,22 @@ class RegisterDriverView(RegisterView):
     register = staticmethod(services.register_driver)
 
 
-@method_decorator(sensitive_post_parameters("password"), name="dispatch")
-class LoginView(APIView):
-    """Email and password for a pair of tokens; the one place that issues them."""
+class PublicTokenView(APIView):
+    """A public view that answers a bad credential or token with 401 and a challenge."""
 
     permission_classes = [AllowAny]
-    # Public: a stale token left in the client's headers must not block the login.
+    # Public: a stale token left in the client's headers must not get in the way.
     authentication_classes = []
+
+    def get_authenticate_header(self, request):
+        # Without authenticators DRF would turn the 401 into a 403; the challenge
+        # names the scheme the issued tokens are used with.
+        return JWTAuthentication().authenticate_header(request)
+
+
+@method_decorator(sensitive_post_parameters("password"), name="dispatch")
+class LoginView(PublicTokenView):
+    """Email and password for a pair of tokens; the one place that checks a password."""
 
     def post(self, request):
         serializer = LoginSerializer(data=request.data, context={"request": request})
@@ -54,7 +68,12 @@ class LoginView(APIView):
         update_last_login(None, user)
         return Response(token_pair(user))
 
-    def get_authenticate_header(self, request):
-        # Without authenticators DRF would turn the failed login's 401 into a 403;
-        # the challenge names the scheme the issued tokens are used with.
-        return JWTAuthentication().authenticate_header(request)
+
+@method_decorator(sensitive_post_parameters("refresh"), name="dispatch")
+class RefreshTokenView(PublicTokenView):
+    """A refresh token for a new pair; the old refresh token stops working."""
+
+    def post(self, request):
+        serializer = RefreshTokenSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response(serializer.save())

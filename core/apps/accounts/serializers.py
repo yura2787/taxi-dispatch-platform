@@ -9,6 +9,7 @@ from rest_framework.fields import get_error_detail
 from apps.drivers.models import DriverProfile
 
 from .models import PassengerProfile, User, phone_validator
+from .tokens import rotate_refresh
 
 EMAIL_TAKEN = "A user with this email already exists."
 
@@ -103,6 +104,16 @@ class LoginSerializer(serializers.Serializer):
         if user is None:
             raise exceptions.AuthenticationFailed(INVALID_CREDENTIALS)
         return {"user": user}
+
+
+class RefreshTokenSerializer(serializers.Serializer):
+    """A refresh token; ``save()`` blacklists it and returns a new pair."""
+
+    # A real token is a few hundred ASCII characters; the cap keeps garbage short.
+    refresh = serializers.CharField(max_length=4096, validators=TEXT)
+
+    def create(self, validated_data):
+        return rotate_refresh(validated_data["refresh"])
 
 
 class PassengerProfileSerializer(serializers.ModelSerializer):
