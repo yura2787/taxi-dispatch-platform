@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
-from apps.accounts.keys import key_id, load_pem
+from apps.accounts.keys import key_id, load_key_pair, load_pem
 
 # The example key of RFC 7638, section 3.1, and the thumbprint the RFC gives for it.
 RFC_N = (
@@ -100,6 +100,47 @@ class TestLoadPem:
 
         with pytest.raises(ImproperlyConfigured, match=r"JWT_PUBLIC_KEY_PATH.*make jwt-keys"):
             load_pem("JWT_PUBLIC_KEY_PATH")
+
+
+def write_pair(tmp_path, monkeypatch, private_key, public_key, encryption=None):
+    private_path, public_path = tmp_path / "private.pem", tmp_path / "public.pem"
+    private_path.write_bytes(
+        private_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            encryption or serialization.NoEncryption(),
+        )
+    )
+    public_path.write_text(to_pem(public_key))
+    monkeypatch.setenv("JWT_PRIVATE_KEY_PATH", str(private_path))
+    monkeypatch.setenv("JWT_PUBLIC_KEY_PATH", str(public_path))
+
+
+class TestLoadKeyPair:
+    def test_matching_pair_comes_back_with_the_kid_of_its_public_key(self, tmp_path, monkeypatch):
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        write_pair(tmp_path, monkeypatch, private_key, private_key.public_key())
+
+        private_pem, public_pem, kid = load_key_pair()
+
+        assert private_pem.startswith("-----BEGIN PRIVATE KEY-----")
+        assert kid == key_id(public_pem) == key_id(to_pem(private_key.public_key()))
+
+    def test_public_key_of_another_pair_is_refused(self, tmp_path, monkeypatch):
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        write_pair(tmp_path, monkeypatch, private_key, other_key.public_key())
+
+        with pytest.raises(ImproperlyConfigured, match="does not belong"):
+            load_key_pair()
+
+    def test_private_key_under_a_password_is_refused(self, tmp_path, monkeypatch):
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        encryption = serialization.BestAvailableEncryption(b"password")
+        write_pair(tmp_path, monkeypatch, private_key, private_key.public_key(), encryption)
+
+        with pytest.raises(ImproperlyConfigured, match="unencrypted"):
+            load_key_pair()
 
 
 def test_tests_sign_with_a_fresh_pair_not_the_dev_keys():

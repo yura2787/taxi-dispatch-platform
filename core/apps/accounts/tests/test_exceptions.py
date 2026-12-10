@@ -2,6 +2,7 @@
 with its status and headers kept; other exceptions are left to Django."""
 
 import json
+import logging
 
 import pytest
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
@@ -11,6 +12,7 @@ from rest_framework.authentication import BaseAuthentication
 from rest_framework.permissions import AllowAny
 from rest_framework.test import APIRequestFactory
 from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 
 
 class BearerChallenge(BaseAuthentication):
@@ -76,6 +78,9 @@ ERROR_TABLE = [
     (lambda: exceptions.ValidationError({"email": ["Bad."]}), 400, "validation_error"),
     (lambda: exceptions.NotAuthenticated(), 401, "not_authenticated"),
     (lambda: exceptions.AuthenticationFailed(), 401, "invalid_credentials"),
+    (lambda: InvalidToken(), 401, "token_invalid"),
+    # Not an APIException at all: simplejwt's token classes raise it.
+    (lambda: TokenError("Token is blacklisted"), 401, "token_invalid"),
     (lambda: exceptions.PermissionDenied(), 403, "permission_denied"),
     (lambda: exceptions.NotFound(), 404, "not_found"),
     (lambda: exceptions.MethodNotAllowed("PUT"), 405, "method_not_allowed"),
@@ -149,6 +154,32 @@ class TestValidationDetails:
         response = get(exceptions.Throttled())
 
         assert "Retry-After" not in response
+
+
+class TestTokenErrors:
+    def test_why_a_token_was_refused_stays_out_of_the_response(self):
+        exc = InvalidToken(
+            {"detail": "Given token not valid", "messages": [{"message": "Token is expired"}]}
+        )
+
+        response = get(exc)
+
+        assert response.data["error"] == {
+            "code": "token_invalid",
+            "message": "The token is invalid or expired.",
+        }
+
+    def test_token_error_raised_in_a_view_carries_the_bearer_challenge(self):
+        response = get(TokenError("Token is blacklisted"))
+
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        assert response["WWW-Authenticate"] == 'Bearer realm="api"'
+
+    def test_why_a_token_was_refused_goes_to_the_log(self, caplog):
+        with caplog.at_level(logging.INFO, logger="apps.accounts.exceptions"):
+            get(TokenError("Token is blacklisted"))
+
+        assert "Token is blacklisted" in caplog.text
 
 
 class TestMessages:

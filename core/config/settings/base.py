@@ -1,5 +1,8 @@
 import os
+from datetime import timedelta
 from pathlib import Path
+
+from apps.accounts.keys import load_key_pair
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -16,6 +19,8 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "django.contrib.gis",
     "rest_framework",
+    # Refresh tokens that were rotated, logged out or revoked by a password change.
+    "rest_framework_simplejwt.token_blacklist",
     "apps.accounts",
     "apps.drivers",
 ]
@@ -97,8 +102,8 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # The JSON API (everything under /api/). Only the Django admin uses sessions, so the
 # API needs no CSRF protection: it is authenticated by a header, not a cookie.
 REST_FRAMEWORK = {
-    # Nobody is authenticated until JWT authentication is added with the tokens.
-    "DEFAULT_AUTHENTICATION_CLASSES": [],
+    # A Bearer access token; anything wrong with it is 401 token_invalid.
+    "DEFAULT_AUTHENTICATION_CLASSES": ["apps.accounts.tokens.JWTAuthentication"],
     # Closed by default; public views (registration, login) say AllowAny themselves.
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     # JSON only: no browsable API with HTML forms, no form-encoded bodies.
@@ -106,4 +111,35 @@ REST_FRAMEWORK = {
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
     # Every error as {"error": {"code", "message", "details"?}}.
     "EXCEPTION_HANDLER": "apps.accounts.exceptions.exception_handler",
+}
+
+# JWTs signed with RS256. The private key (signing) exists only here; realtime gets
+# the public key alone and checks tokens without a database or a shared secret. The
+# files are read once at startup, so a missing or mismatched key fails right away.
+_jwt_private_key, _jwt_public_key, JWT_KEY_ID = load_key_pair()
+
+SIMPLE_JWT = {
+    "ALGORITHM": "RS256",
+    "SIGNING_KEY": _jwt_private_key,
+    "VERIFYING_KEY": _jwt_public_key,
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=15),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
+    # Every refresh gives a new refresh token and blacklists the used one, so a stolen
+    # refresh token stops working as soon as either side uses it.
+    "ROTATE_REFRESH_TOKENS": True,
+    "BLACKLIST_AFTER_ROTATION": True,
+    "UPDATE_LAST_LOGIN": True,
+    # Checked by every reader: a token made for another service or by another issuer
+    # is refused.
+    "ISSUER": "rideflow-core",
+    "AUDIENCE": "rideflow",
+    "USER_ID_CLAIM": "user_id",
+    "AUTH_HEADER_TYPES": ("Bearer",),
+    # Our access token class: it puts the key's kid into the header.
+    "AUTH_TOKEN_CLASSES": ("apps.accounts.tokens.AccessToken",),
+    # Revocation goes through the blacklist; realtime could not check a password hash
+    # claim anyway.
+    "CHECK_REVOKE_TOKEN": False,
+    # Django issues the tokens itself: no clock skew to allow for here.
+    "LEEWAY": 0,
 }

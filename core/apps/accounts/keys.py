@@ -37,6 +37,33 @@ def load_pem(env_var):
     raise ImproperlyConfigured(f"{env_var}={path} cannot be read ({reason}): run `make jwt-keys`.")
 
 
+def load_key_pair():
+    """``(private_pem, public_pem, kid)`` of the signing pair, checked to belong together.
+
+    Files from two different pairs would sign every token with one key under the
+    other's kid, and every check of them would fail with no hint why.
+    """
+    private_pem = load_pem("JWT_PRIVATE_KEY_PATH")
+    public_pem = load_pem("JWT_PUBLIC_KEY_PATH")
+    kid = key_id(public_pem)
+    try:
+        private_key = serialization.load_pem_private_key(private_pem.encode(), password=None)
+    except (ValueError, TypeError) as exc:
+        # TypeError: the key is encrypted with a password.
+        raise ImproperlyConfigured(
+            "The JWT private key is not an unencrypted PEM private key."
+        ) from exc
+    derived_public_pem = private_key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    if key_id(derived_public_pem.decode()) != kid:
+        raise ImproperlyConfigured(
+            "The JWT public key does not belong to the private key: remove keys/jwt_*.pem "
+            "and run `make jwt-keys`."
+        )
+    return private_pem, public_pem, kid
+
+
 def key_id(public_pem):
     """The RFC 7638 thumbprint of the public key, used as the ``kid`` of tokens.
 

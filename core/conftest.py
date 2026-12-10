@@ -15,6 +15,7 @@ Objects a test builds several of, or at a specific moment, come from
 import pytest
 from rest_framework.test import APIClient
 
+from apps.accounts.tokens import RefreshToken
 from factories import make_admin, make_driver, make_passenger
 
 
@@ -22,6 +23,23 @@ from factories import make_admin, make_driver, make_passenger
 def api_client():
     """A DRF client without credentials."""
     return APIClient()
+
+
+@pytest.fixture
+def auth_client():
+    """``auth_client(user)``: a DRF client with a real access token of ``user``.
+
+    A real Bearer token rather than force_authenticate, so every test through it also
+    exercises the token and the authentication.
+    """
+
+    def make_client(user):
+        client = APIClient()
+        access = RefreshToken.for_user(user).access_token
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
+        return client
+
+    return make_client
 
 
 @pytest.fixture

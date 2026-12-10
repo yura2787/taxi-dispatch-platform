@@ -5,11 +5,16 @@ people, and ``details`` (field errors) appears only with ``validation_error``.
 Exceptions outside DRF are left alone, so a real bug is still a 500 from Django.
 """
 
+import logging
+
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.http import Http404
 from rest_framework import exceptions
 from rest_framework.settings import api_settings
 from rest_framework.views import exception_handler as drf_exception_handler
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
+
+logger = logging.getLogger(__name__)
 
 # The code comes from the exception's class, never from a code a view passed in, so
 # clients can rely on a fixed set. These differ from the class's default_code; the
@@ -18,7 +23,10 @@ from rest_framework.views import exception_handler as drf_exception_handler
 _CODES = (
     (exceptions.ValidationError, "validation_error"),
     (exceptions.ParseError, "invalid_json"),
-    # The only AuthenticationFailed raised so far is a failed login.
+    # A subclass of AuthenticationFailed, so it comes first.
+    (InvalidToken, "token_invalid"),
+    # Any other AuthenticationFailed is a failed login: the authentication class
+    # turns its own failures into InvalidToken.
     (exceptions.AuthenticationFailed, "invalid_credentials"),
 )
 
@@ -28,10 +36,23 @@ _MESSAGES = {
     "validation_error": "Some fields are invalid.",
     "invalid_json": "The request body is not valid JSON.",
     "unsupported_media_type": "The request body must be JSON.",
+    # Why a token was refused (expired, bad signature, wrong type) helps an attacker
+    # more than a client: it goes to the log only.
+    "token_invalid": "The token is invalid or expired.",
 }
 
 
 def exception_handler(exc, context):
+    if isinstance(exc, TokenError):
+        # Raised by simplejwt's token classes outside DRF's exception tree, so DRF
+        # did not give it the WWW-Authenticate challenge a 401 must carry.
+        exc = InvalidToken(str(exc))
+        view = context.get("view")
+        if view is not None:
+            exc.auth_header = view.get_authenticate_header(context["request"])
+    if isinstance(exc, InvalidToken):
+        logger.info("Token refused: %s", exc.detail)
+
     # DRF builds the response: the status, WWW-Authenticate and Retry-After, the
     # rollback of the request's transaction, and Http404 / PermissionDenied of Django.
     response = drf_exception_handler(exc, context)
