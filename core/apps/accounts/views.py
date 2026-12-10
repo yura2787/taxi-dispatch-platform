@@ -15,7 +15,7 @@ from .serializers import (
     RefreshTokenSerializer,
     RegisterSerializer,
 )
-from .tokens import JWTAuthentication, token_pair
+from .tokens import JWTAuthentication, revoke_refresh, rotate_refresh, token_pair
 
 
 # Error reports (the debug page, mail to admins, an error tracker) mask the password.
@@ -76,4 +76,16 @@ class RefreshTokenView(PublicTokenView):
     def post(self, request):
         serializer = RefreshTokenSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        return Response(serializer.save())
+        return Response(rotate_refresh(serializer.validated_data["refresh"]))
+
+
+@method_decorator(sensitive_post_parameters("refresh"), name="dispatch")
+class LogoutView(PublicTokenView):
+    """Ends a session by its refresh token; no access token needed, so a client whose
+    access token has expired can still log out."""
+
+    def post(self, request):
+        serializer = RefreshTokenSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        revoke_refresh(serializer.validated_data["refresh"])
+        return Response(status=status.HTTP_204_NO_CONTENT)

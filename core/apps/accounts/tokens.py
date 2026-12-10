@@ -37,7 +37,14 @@ logger = logging.getLogger(__name__)
 
 
 class ReusedToken(TokenError):
-    """A refresh token that was already used: rotated, raced or logged out."""
+    """A refresh token that was already used: rotated, raced or logged out.
+
+    ``claims`` are those of the token, its signature already checked.
+    """
+
+    def __init__(self, message, claims):
+        super().__init__(message)
+        self.claims = claims
 
 
 class KidTokenBackend(TokenBackend):
@@ -91,7 +98,7 @@ class RefreshToken(tokens.RefreshToken):
         # after the signature check, so jti and user_id are genuine.
         jti = self.payload[api_settings.JTI_CLAIM]
         if BlacklistedToken.objects.filter(token__jti=jti).exists():
-            raise ReusedToken("Token is blacklisted")
+            raise ReusedToken("Token is blacklisted", self.payload)
 
     def get_token_backend(self):
         return token_backend
@@ -131,32 +138,59 @@ def rotate_refresh(raw_refresh):
     Raises InvalidToken (401 token_invalid) for anything but a live refresh token of
     an active user.
     """
-    try:
-        # Checks the signature, exp, iss, aud, the type and the blacklist.
-        refresh = RefreshToken(raw_refresh)
-    except ReusedToken as exc:
-        _log_reuse(raw_refresh)
-        raise InvalidToken(str(exc)) from exc
-    except TokenError as exc:
-        raise InvalidToken(str(exc)) from exc
+    # A refresh token used again may be a stolen copy: worth a line in the log.
+    refresh = _parse_refresh(raw_refresh, log_reuse=True)
 
     user = _active_user(refresh.get(api_settings.USER_ID_CLAIM))
     if user is None:
         raise InvalidToken("The user of the token is deleted or deactivated.")
 
     with transaction.atomic():
-        outstanding, _ = refresh.outstand()
-        try:
-            with transaction.atomic():
-                # create, not get_or_create: of two requests that both got past the
-                # blacklist check above, the second one breaks the unique token_id.
-                BlacklistedToken.objects.create(token=outstanding)
-        except IntegrityError as exc:
-            _log_reuse(raw_refresh)
-            raise InvalidToken("Token is blacklisted") from exc
+        _blacklist_once(refresh, log_reuse=True)
         # Claims from the user as they are now, not copied from the old token. If
         # this fails, the blacklisting above is rolled back with it.
         return token_pair(user)
+
+
+def revoke_refresh(raw_refresh):
+    """Blacklists a refresh token: the logout. Raises InvalidToken for anything but a
+    live refresh token, the already revoked included.
+
+    The access token is not revoked: realtime does not ask the database, so it stays
+    valid until its exp, at most 15 minutes.
+    """
+    # A second logout with one token is a client retrying, not worth a warning.
+    refresh = _parse_refresh(raw_refresh, log_reuse=False)
+    # The outstanding row and the blacklist row together, or neither.
+    with transaction.atomic():
+        _blacklist_once(refresh, log_reuse=False)
+
+
+def _parse_refresh(raw_refresh, *, log_reuse):
+    try:
+        # Checks the signature, exp, iss, aud, the type and the blacklist.
+        return RefreshToken(raw_refresh)
+    except ReusedToken as exc:
+        if log_reuse:
+            _log_reuse(exc.claims)
+        raise InvalidToken(str(exc)) from exc
+    except TokenError as exc:
+        raise InvalidToken(str(exc)) from exc
+
+
+def _blacklist_once(refresh, *, log_reuse):
+    """Blacklists ``refresh`` inside the caller's transaction, or raises InvalidToken
+    if a simultaneous request has just done it."""
+    outstanding, _ = refresh.outstand()
+    try:
+        with transaction.atomic():
+            # create, not get_or_create: of two requests that both got past the
+            # blacklist check, the second one breaks the unique token_id here.
+            BlacklistedToken.objects.create(token=outstanding)
+    except IntegrityError as exc:
+        if log_reuse:
+            _log_reuse(refresh.payload)
+        raise InvalidToken("Token is blacklisted") from exc
 
 
 def _active_user(user_id):
@@ -168,9 +202,8 @@ def _active_user(user_id):
     return get_user_model()._default_manager.filter(pk=user_id, is_active=True).first()
 
 
-def _log_reuse(raw_refresh):
-    # The token's ids, never the token itself.
-    claims = jwt.decode(raw_refresh, options={"verify_signature": False})
+def _log_reuse(claims):
+    # Claims of a token whose signature was checked; its ids, never the token itself.
     logger.warning(
         "Reused refresh token: jti=%s user_id=%s",
         claims.get(api_settings.JTI_CLAIM),

@@ -1,4 +1,4 @@
-"""Login and refresh: tokens for credentials, and a new pair for each refresh token."""
+"""Login, refresh and logout: the life of a pair of tokens."""
 
 import json
 import logging
@@ -23,6 +23,7 @@ from factories import DEFAULT_PASSWORD, make_admin, make_dispatcher, make_driver
 
 LOGIN_URL = reverse("accounts:login")
 REFRESH_URL = reverse("accounts:token-refresh")
+LOGOUT_URL = reverse("accounts:logout")
 
 
 def log_in(client, email, password=DEFAULT_PASSWORD):
@@ -31,6 +32,10 @@ def log_in(client, email, password=DEFAULT_PASSWORD):
 
 def refresh_with(client, refresh):
     return client.post(REFRESH_URL, {"refresh": str(refresh)}, format="json")
+
+
+def log_out(client, refresh):
+    return client.post(LOGOUT_URL, {"refresh": str(refresh)}, format="json")
 
 
 def assert_token_invalid(response):
@@ -399,3 +404,98 @@ class TestTokenRefresh:
         assert_token_invalid(second)
         assert OutstandingToken.objects.filter(user=passenger).count() == issued
         assert BlacklistedToken.objects.filter(token__user=passenger).count() == 1
+
+
+@pytest.mark.django_db
+class TestLogout:
+    @pytest.fixture
+    def tokens(self, api_client, passenger):
+        """The access and refresh tokens of a real login of ``passenger``."""
+        return log_in(api_client, passenger.email).json()
+
+    def test_logout_answers_no_content(self, api_client, tokens):
+        response = log_out(api_client, tokens["refresh"])
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert response.content == b""
+
+    def test_refresh_token_stops_working_after_logout(self, api_client, tokens):
+        log_out(api_client, tokens["refresh"])
+
+        assert_token_invalid(refresh_with(api_client, tokens["refresh"]))
+
+    def test_second_logout_with_the_same_token_is_token_invalid(self, api_client, tokens):
+        log_out(api_client, tokens["refresh"])
+
+        assert_token_invalid(log_out(api_client, tokens["refresh"]))
+
+    def test_second_logout_is_not_logged_as_a_stolen_token(self, api_client, tokens, caplog):
+        log_out(api_client, tokens["refresh"])
+
+        with caplog.at_level(logging.WARNING, logger="apps.accounts.tokens"):
+            log_out(api_client, tokens["refresh"])
+
+        assert "Reused" not in caplog.text
+
+    def test_other_sessions_of_the_user_stay_logged_in(self, api_client, passenger, tokens):
+        other = log_in(api_client, passenger.email).json()
+
+        log_out(api_client, tokens["refresh"])
+
+        assert refresh_with(api_client, other["refresh"]).status_code == status.HTTP_200_OK
+
+    def test_no_access_token_is_needed_to_log_out(self, api_client, tokens):
+        # A client whose access token has expired must still be able to log out.
+        api_client.credentials(HTTP_AUTHORIZATION="Bearer expired.or.garbage")
+
+        assert log_out(api_client, tokens["refresh"]).status_code == status.HTTP_204_NO_CONTENT
+
+    @pytest.mark.parametrize("garbage", ["garbage", "a.b.c"])
+    def test_garbage_is_token_invalid(self, api_client, garbage):
+        assert_token_invalid(log_out(api_client, garbage))
+
+    def test_deactivated_user_can_still_log_out(self, api_client, passenger, tokens):
+        # Revoking a token is always safe; no reason to refuse it.
+        passenger.is_active = False
+        passenger.save(update_fields=["is_active"])
+
+        assert log_out(api_client, tokens["refresh"]).status_code == status.HTTP_204_NO_CONTENT
+
+    def test_token_of_a_deleted_user_can_still_be_revoked(self, api_client, passenger, tokens):
+        passenger.delete()
+
+        assert log_out(api_client, tokens["refresh"]).status_code == status.HTTP_204_NO_CONTENT
+
+    def test_refresh_token_longer_than_any_real_one_is_a_validation_error(self, api_client):
+        response = log_out(api_client, "x" * 4097)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["error"]["details"]["refresh"][0]["code"] == "max_length"
+
+    def test_get_is_not_allowed(self, api_client):
+        assert api_client.get(LOGOUT_URL).status_code == status.HTTP_405_METHOD_NOT_ALLOWED
+
+    def test_access_token_cannot_log_out(self, api_client, tokens):
+        assert_token_invalid(log_out(api_client, tokens["access"]))
+
+    def test_expired_refresh_token_is_token_invalid(self, api_client, passenger):
+        refresh = RefreshToken.for_user(passenger)
+        refresh.set_exp(lifetime=timedelta(seconds=-1))
+
+        assert_token_invalid(log_out(api_client, refresh))
+
+    def test_of_two_simultaneous_logouts_one_succeeds(self, api_client, tokens):
+        first = log_out(api_client, tokens["refresh"])
+
+        # The second one checked the blacklist before the first one wrote to it.
+        with mock.patch.object(RefreshToken, "check_blacklist"):
+            second = log_out(api_client, tokens["refresh"])
+
+        assert first.status_code == status.HTTP_204_NO_CONTENT
+        assert_token_invalid(second)
+
+    def test_missing_refresh_is_a_validation_error(self, api_client):
+        response = api_client.post(LOGOUT_URL, {}, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["error"]["details"]["refresh"][0]["code"] == "required"

@@ -10,4 +10,5 @@ urlpatterns = [
     path("auth/register-driver/", views.RegisterDriverView.as_view(), name="register-driver"),
     path("auth/token/", views.LoginView.as_view(), name="login"),
     path("auth/token/refresh/", views.RefreshTokenView.as_view(), name="token-refresh"),
+    path("auth/logout/", views.LogoutView.as_view(), name="logout"),
 ]
