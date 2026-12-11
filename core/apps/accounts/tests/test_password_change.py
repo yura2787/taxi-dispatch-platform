@@ -1,0 +1,187 @@
+"""Password change: the new password works, and every session has to log in again."""
+
+import logging
+from unittest import mock
+
+import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
+from rest_framework import status
+
+from apps.accounts import services
+from apps.accounts.tokens import RefreshToken, rotate_refresh
+from factories import DEFAULT_PASSWORD, make_passenger
+
+CHANGE_URL = reverse("accounts:password-change")
+LOGIN_URL = reverse("accounts:login")
+REFRESH_URL = reverse("accounts:token-refresh")
+NEW_PASSWORD = "Brand-new-pass-456"
+
+
+def change(client, old=DEFAULT_PASSWORD, new=NEW_PASSWORD):
+    return client.post(CHANGE_URL, {"old_password": old, "new_password": new}, format="json")
+
+
+def log_in(client, email, password):
+    return client.post(LOGIN_URL, {"email": email, "password": password}, format="json")
+
+
+def refresh_with(client, refresh):
+    return client.post(REFRESH_URL, {"refresh": str(refresh)}, format="json")
+
+
+def error_codes(response, field):
+    return [error["code"] for error in response.json()["error"]["details"][field]]
+
+
+@pytest.mark.django_db
+class TestPasswordChange:
+    @pytest.fixture
+    def client(self, auth_client, passenger):
+        return auth_client(passenger)
+
+    def test_change_answers_no_content(self, client):
+        response = change(client)
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert response.content == b""
+
+    def test_new_password_works_and_the_old_one_does_not(self, client, api_client, passenger):
+        change(client)
+
+        assert log_in(api_client, passenger.email, NEW_PASSWORD).status_code == status.HTTP_200_OK
+        old = log_in(api_client, passenger.email, DEFAULT_PASSWORD)
+        assert old.status_code == status.HTTP_401_UNAUTHORIZED
+
+    def test_every_refresh_token_of_the_user_is_revoked(self, client, api_client, passenger):
+        phone = log_in(api_client, passenger.email, DEFAULT_PASSWORD).json()["refresh"]
+        laptop = log_in(api_client, passenger.email, DEFAULT_PASSWORD).json()["refresh"]
+
+        change(client)
+
+        for refresh in (phone, laptop):
+            response = refresh_with(api_client, refresh)
+            assert response.status_code == status.HTTP_401_UNAUTHORIZED
+            assert response.json()["error"]["code"] == "token_invalid"
+
+    def test_tokens_of_other_users_are_untouched(self, client, api_client):
+        other = make_passenger(email="other@example.com")
+        refresh = log_in(api_client, other.email, DEFAULT_PASSWORD).json()["refresh"]
+
+        change(client)
+
+        assert refresh_with(api_client, refresh).status_code == status.HTTP_200_OK
+
+    def test_token_already_logged_out_does_not_get_in_the_way(self, client, api_client, passenger):
+        refresh = log_in(api_client, passenger.email, DEFAULT_PASSWORD).json()["refresh"]
+        api_client.post(reverse("accounts:logout"), {"refresh": refresh}, format="json")
+
+        assert change(client).status_code == status.HTTP_204_NO_CONTENT
+
+    def test_wrong_old_password_is_refused_and_nothing_changes(self, client, api_client, passenger):
+        refresh = log_in(api_client, passenger.email, DEFAULT_PASSWORD).json()["refresh"]
+
+        response = change(client, old="Not-my-password-1")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["error"]["code"] == "validation_error"
+        assert error_codes(response, "old_password") == ["wrong_password"]
+        passenger.refresh_from_db()
+        assert passenger.check_password(DEFAULT_PASSWORD)
+        assert refresh_with(api_client, refresh).status_code == status.HTTP_200_OK
+
+    @pytest.mark.parametrize(
+        ("new", "code"),
+        [("short1", "password_too_short"), ("password123", "password_too_common"), ("", "blank")],
+    )
+    def test_weak_new_password_is_refused(self, client, passenger, new, code):
+        response = change(client, new=new)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert code in error_codes(response, "new_password")
+        passenger.refresh_from_db()
+        assert passenger.check_password(DEFAULT_PASSWORD)
+
+    def test_new_password_like_the_users_name_is_refused(self, auth_client):
+        user = make_passenger(first_name="Oleksandra")
+
+        response = change(auth_client(user), new="Oleksandra1")
+
+        assert "password_too_similar" in error_codes(response, "new_password")
+
+    def test_new_password_equal_to_the_old_one_is_refused(self, client):
+        response = change(client, new=DEFAULT_PASSWORD)
+
+        assert error_codes(response, "new_password") == ["same_password"]
+
+    def test_change_is_logged_without_the_passwords(self, client, passenger, caplog):
+        RefreshToken.for_user(passenger)  # a second session, besides the client's own
+
+        with caplog.at_level(logging.INFO, logger="apps.accounts.services"):
+            change(client)
+
+        assert f"user_id={passenger.pk} revoked_tokens=2" in caplog.text
+        assert DEFAULT_PASSWORD not in caplog.text
+        assert NEW_PASSWORD not in caplog.text
+
+    def test_spaces_in_passwords_are_kept(self, client, api_client, passenger):
+        change(client, new=f" {NEW_PASSWORD} ")
+
+        response = log_in(api_client, passenger.email, f" {NEW_PASSWORD} ")
+        assert response.status_code == status.HTTP_200_OK
+
+    def test_missing_fields_are_required(self, client):
+        response = client.post(CHANGE_URL, {}, format="json")
+
+        details = response.json()["error"]["details"]
+        assert [details[field][0]["code"] for field in ("old_password", "new_password")] == [
+            "required",
+            "required",
+        ]
+
+    def test_password_too_long_to_hash_is_refused(self, client):
+        response = change(client, new="x" * 129)
+
+        assert error_codes(response, "new_password") == ["max_length"]
+
+    def test_failed_revocation_keeps_the_old_password(self, client, passenger):
+        with (
+            mock.patch.object(
+                services.BlacklistedToken.objects, "bulk_create", side_effect=RuntimeError
+            ),
+            pytest.raises(RuntimeError),
+        ):
+            change(client)
+
+        passenger.refresh_from_db()
+        assert passenger.check_password(DEFAULT_PASSWORD)
+
+    def test_without_a_token_is_not_authenticated(self, api_client):
+        response = change(api_client)
+
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        assert response.json()["error"]["code"] == "not_authenticated"
+
+    def test_refresh_token_cannot_change_the_password(self, api_client, passenger):
+        api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(passenger)}")
+
+        assert change(api_client).status_code == status.HTTP_401_UNAUTHORIZED
+
+    def test_get_is_not_allowed(self, client):
+        assert client.get(CHANGE_URL).status_code == status.HTTP_405_METHOD_NOT_ALLOWED
+
+
+@pytest.mark.django_db
+def test_refresh_locks_the_user_as_a_password_change_does(passenger):
+    # Without the lock, a refresh running during a change could issue a token the
+    # change does not see, and that token would outlive the new password.
+    refresh = RefreshToken.for_user(passenger)
+
+    with CaptureQueriesContext(connection) as queries:
+        rotate_refresh(str(refresh))
+
+    assert any(
+        "FOR UPDATE" in query["sql"] and "accounts_user" in query["sql"]
+        for query in queries.captured_queries
+    )

@@ -41,12 +41,23 @@ services:
       DJANGO_SETTINGS_MODULE: config.settings.dev
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
+      # Paths, not secrets, so here and not in .env. Only django gets the private key.
+      JWT_PRIVATE_KEY_PATH: /keys/jwt_private.pem
+      JWT_PUBLIC_KEY_PATH: /keys/jwt_public.pem
+      # DB 1: Django's cache (rate limits), apart from the realtime state in DB 0.
+      DJANGO_CACHE_URL: redis://redis:6379/1
     ports:
-      - "${DJANGO_PORT}:8000"
+      # This machine only: the IP rate limits trust the address nginx forwards, so a
+      # client reaching Django past nginx could make up a new one for every request.
+      - "127.0.0.1:${DJANGO_PORT}:8000"
     volumes:
       - ./core:/app
+      - ./keys/jwt_private.pem:/keys/jwt_private.pem:ro
+      - ./keys/jwt_public.pem:/keys/jwt_public.pem:ro
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   realtime:
