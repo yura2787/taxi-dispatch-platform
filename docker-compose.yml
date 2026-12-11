@@ -47,7 +47,9 @@ services:
       # DB 1: Django's cache (rate limits), apart from the realtime state in DB 0.
       DJANGO_CACHE_URL: redis://redis:6379/1
     ports:
-      - "${DJANGO_PORT}:8000"
+      # This machine only: the IP rate limits trust the address nginx forwards, so a
+      # client reaching Django past nginx could make up a new one for every request.
+      - "127.0.0.1:${DJANGO_PORT}:8000"
     volumes:
       - ./core:/app
       - ./keys/jwt_private.pem:/keys/jwt_private.pem:ro

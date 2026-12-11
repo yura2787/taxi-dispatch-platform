@@ -17,6 +17,13 @@ from .serializers import (
     RefreshTokenSerializer,
     RegisterSerializer,
 )
+from .throttles import (
+    LoginEmailThrottle,
+    LoginThrottle,
+    PasswordChangeThrottle,
+    RegisterThrottle,
+    TokenRefreshThrottle,
+)
 from .tokens import JWTAuthentication, revoke_refresh, rotate_refresh, token_pair
 
 
@@ -30,6 +37,7 @@ class RegisterView(APIView):
     # Public: a stale token left in the client's headers must not block registration.
     authentication_classes = []
     register = None  # the registration service, set by the subclasses
+    throttle_classes = [RegisterThrottle]
 
     def post(self, request):
         serializer = RegisterSerializer(data=request.data)
@@ -63,6 +71,8 @@ class PublicTokenView(APIView):
 class LoginView(PublicTokenView):
     """Email and password for a pair of tokens; the one place that checks a password."""
 
+    throttle_classes = [LoginThrottle, LoginEmailThrottle]
+
     def post(self, request):
         serializer = LoginSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
@@ -74,6 +84,8 @@ class LoginView(PublicTokenView):
 @method_decorator(sensitive_post_parameters("refresh"), name="dispatch")
 class RefreshTokenView(PublicTokenView):
     """A refresh token for a new pair; the old refresh token stops working."""
+
+    throttle_classes = [TokenRefreshThrottle]
 
     def post(self, request):
         serializer = RefreshTokenSerializer(data=request.data)
@@ -112,6 +124,8 @@ class MeView(APIView):
 class PasswordChangeView(APIView):
     """Changes the password of the user the access token belongs to and logs every
     session of theirs out: to go on, the client logs in again."""
+
+    throttle_classes = [PasswordChangeThrottle]
 
     def post(self, request):
         serializer = PasswordChangeSerializer(data=request.data, context={"user": request.user})

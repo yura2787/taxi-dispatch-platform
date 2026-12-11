@@ -131,6 +131,20 @@ REST_FRAMEWORK = {
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
     # Every error as {"error": {"code", "message", "details"?}}.
     "EXCEPTION_HANDLER": "apps.accounts.exceptions.exception_handler",
+    # Exactly one proxy (nginx) stands before Django and appends the real client IP
+    # to X-Forwarded-For. Without this the first address counts, which the client
+    # writes itself, and a new one each time would get round every IP limit.
+    "NUM_PROXIES": 1,
+    # Rates of the limits in apps/accounts/throttles.py; each view names its own.
+    "DEFAULT_THROTTLE_RATES": {
+        "login": "10/min",  # guessing from one address
+        # One account guessed from many addresses; softer than the IP limit, so a
+        # stranger cannot keep the owner out of their account for long.
+        "login_email": "20/hour",
+        "register": "5/hour",  # mass registration, probing which emails exist
+        "token_refresh": "30/min",
+        "password_change": "5/hour",  # the old password guessed with a stolen token
+    },
 }
 
 # JWTs signed with RS256. The private key (signing) exists only here; realtime gets
