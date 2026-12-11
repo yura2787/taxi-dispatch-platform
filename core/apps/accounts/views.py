@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 from . import services
 from .serializers import (
     LoginSerializer,
+    MeUpdateSerializer,
     ProfileSerializer,
     RefreshTokenSerializer,
     RegisterSerializer,
@@ -89,3 +90,18 @@ class LogoutView(PublicTokenView):
         serializer.is_valid(raise_exception=True)
         revoke_refresh(serializer.validated_data["refresh"])
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class MeView(APIView):
+    """The profile of the user the access token belongs to."""
+
+    http_method_names = ["get", "patch", "options"]
+
+    def get(self, request):
+        return Response(ProfileSerializer(request.user).data)
+
+    def patch(self, request):
+        serializer = MeUpdateSerializer(request.user, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        return Response(ProfileSerializer(user).data)

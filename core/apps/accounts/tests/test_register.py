@@ -175,6 +175,7 @@ class TestInvalidRegistration:
             ("first_name", "", "blank"),
             ("last_name", "   ", "blank"),
             ("email", "not-an-email", "invalid"),
+            ("first_name", "Olena\u200f", "invalid_name"),
         ],
     )
     def test_invalid_field_is_reported_with_its_code(self, api_client, field, value, code):
