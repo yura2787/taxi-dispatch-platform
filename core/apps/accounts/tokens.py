@@ -141,11 +141,12 @@ def rotate_refresh(raw_refresh):
     # A refresh token used again may be a stolen copy: worth a line in the log.
     refresh = _parse_refresh(raw_refresh, log_reuse=True)
 
-    user = _active_user(refresh.get(api_settings.USER_ID_CLAIM))
-    if user is None:
-        raise InvalidToken("The user of the token is deleted or deactivated.")
-
     with transaction.atomic():
+        # Locks the user's row, as a password change does: a change made while this
+        # runs either sees the new token and revokes it, or makes this wait and fail.
+        user = _active_user(refresh.get(api_settings.USER_ID_CLAIM))
+        if user is None:
+            raise InvalidToken("The user of the token is deleted or deactivated.")
         _blacklist_once(refresh, log_reuse=True)
         # Claims from the user as they are now, not copied from the old token. If
         # this fails, the blacklisting above is rolled back with it.
@@ -194,12 +195,14 @@ def _blacklist_once(refresh, *, log_reuse):
 
 
 def _active_user(user_id):
+    # Locks the row (select_for_update), so it must be called inside an atomic block.
     # The claim is signed by us, so a bad one is a bug, but still a 401, not a 500.
     try:
         user_id = int(user_id)
     except (TypeError, ValueError):
         return None
-    return get_user_model()._default_manager.filter(pk=user_id, is_active=True).first()
+    users = get_user_model()._default_manager.select_for_update()
+    return users.filter(pk=user_id, is_active=True).first()
 
 
 def _log_reuse(claims):

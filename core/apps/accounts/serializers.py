@@ -112,6 +112,41 @@ class MeUpdateSerializer(PersonSerializer):
         return user
 
 
+class PasswordChangeSerializer(serializers.Serializer):
+    """The current password, to prove it is the owner, and a new one that passes the
+    same validators as at registration. Needs the user in ``context["user"]``."""
+
+    old_password = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=128, validators=TEXT
+    )
+    new_password = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=128, validators=TEXT
+    )
+
+    def validate_old_password(self, value):
+        if not self.context["user"].check_password(value):
+            raise serializers.ValidationError(
+                "The current password is incorrect.", code="wrong_password"
+            )
+        return value
+
+    def validate_new_password(self, value):
+        try:
+            validate_password(value, self.context["user"])
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(get_error_detail(exc)) from exc
+        return value
+
+    def validate(self, attrs):
+        # Not a change, yet it would log every session out.
+        if attrs["new_password"] == attrs["old_password"]:
+            raise serializers.ValidationError(
+                {"new_password": "The new password is the same as the current one."},
+                code="same_password",
+            )
+        return attrs
+
+
 class LoginSerializer(serializers.Serializer):
     """Email and password; ``validated_data["user"]`` is who they belong to.
 

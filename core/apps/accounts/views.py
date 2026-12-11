@@ -12,6 +12,7 @@ from . import services
 from .serializers import (
     LoginSerializer,
     MeUpdateSerializer,
+    PasswordChangeSerializer,
     ProfileSerializer,
     RefreshTokenSerializer,
     RegisterSerializer,
@@ -105,3 +106,15 @@ class MeView(APIView):
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
         return Response(ProfileSerializer(user).data)
+
+
+@method_decorator(sensitive_post_parameters("old_password", "new_password"), name="dispatch")
+class PasswordChangeView(APIView):
+    """Changes the password of the user the access token belongs to and logs every
+    session of theirs out: to go on, the client logs in again."""
+
+    def post(self, request):
+        serializer = PasswordChangeSerializer(data=request.data, context={"user": request.user})
+        serializer.is_valid(raise_exception=True)
+        services.change_password(request.user, serializer.validated_data["new_password"])
+        return Response(status=status.HTTP_204_NO_CONTENT)
