@@ -11,6 +11,8 @@ dependencies = [
     "cryptography>=46,<52",
     "djangorestframework-simplejwt>=5.5,<6",
     "pyjwt[crypto]>=2.10,<3",
+    # The client behind Django's built-in RedisCache; the same bound as in realtime.
+    "redis>=8.1,<9",
 ]
 
 [dependency-groups]

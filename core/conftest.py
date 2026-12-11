@@ -13,10 +13,20 @@ Objects a test builds several of, or at a specific moment, come from
 """
 
 import pytest
+from django.core.cache import cache
 from rest_framework.test import APIClient
 
 from apps.accounts.tokens import RefreshToken
 from factories import make_admin, make_driver, make_passenger
+
+
+@pytest.fixture(autouse=True)
+def _clear_cache():
+    """An empty cache for every test: rate-limit counters left by one test must not
+    refuse the requests of the next."""
+    cache.clear()
+    yield
+    cache.clear()
 
 
 @pytest.fixture

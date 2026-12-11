@@ -44,6 +44,8 @@ services:
       # Paths, not secrets, so here and not in .env. Only django gets the private key.
       JWT_PRIVATE_KEY_PATH: /keys/jwt_private.pem
       JWT_PUBLIC_KEY_PATH: /keys/jwt_public.pem
+      # DB 1: Django's cache (rate limits), apart from the realtime state in DB 0.
+      DJANGO_CACHE_URL: redis://redis:6379/1
     ports:
       - "${DJANGO_PORT}:8000"
     volumes:
@@ -52,6 +54,8 @@ services:
       - ./keys/jwt_public.pem:/keys/jwt_public.pem:ro
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   realtime:

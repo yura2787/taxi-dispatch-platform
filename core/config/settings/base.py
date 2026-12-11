@@ -70,6 +70,22 @@ DATABASES = {
     }
 }
 
+# One cache for every process: the rate limits of the auth endpoints count requests
+# in it, and with a cache per gunicorn worker each would count on its own. DB 1 of
+# the shared Redis, apart from the realtime state in DB 0. If Redis is down, the
+# cache error goes up as a 500: authentication depends on Redis, as realtime does.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": os.environ.get("DJANGO_CACHE_URL", "redis://localhost:6379/1"),
+        # Keys apart from realtime's even if both ever share one Redis DB.
+        "KEY_PREFIX": "core",
+        # redis-py waits forever by default: a hung Redis would hang every worker.
+        # A quick error instead, the same 500 as a Redis that is down.
+        "OPTIONS": {"socket_connect_timeout": 2, "socket_timeout": 2},
+    }
+}
+
 # ModelBackend, but an account without a usable password costs a hash like any other
 # failed login, so the time of the answer does not single it out.
 AUTHENTICATION_BACKENDS = ["apps.accounts.backends.EmailBackend"]
