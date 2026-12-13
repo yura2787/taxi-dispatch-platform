@@ -10,8 +10,7 @@ import ipaddress
 from django.utils.crypto import salted_hmac
 from rest_framework.throttling import SimpleRateThrottle, UserRateThrottle
 
-# Longer than any email the login accepts: not worth hashing, the IP limit holds.
-MAX_EMAIL_LENGTH = 254
+from .managers import UserManager
 
 
 def client_network(ident):
@@ -58,14 +57,22 @@ class LoginEmailThrottle(SimpleRateThrottle):
 
     def get_cache_key(self, request, view):
         email = request.data.get("email") if hasattr(request.data, "get") else None
-        if not isinstance(email, str) or not email.strip() or len(email) > MAX_EMAIL_LENGTH:
-            return None  # nothing to count by; the IP limit still applies
-        # Case and spaces do not make another account (the manager normalizes them
-        # the same way), so not another counter either.
-        normalized = email.strip().lower().encode("utf-8", "surrogatepass")
+        if not isinstance(email, str):
+            # Not text, so no account's email: the login finds nobody by it, and
+            # the IP limit still applies.
+            return None
+        # Counted by exactly what the login looks the account up by. Every check
+        # is made on that normalised value, never on the raw one: an email padded
+        # with spaces or typed in capitals is the same account, so the same counter.
+        normalized = UserManager.normalize_email(email)
+        if not normalized:
+            return None  # a blank email is a 400 before any password is checked
         # An HMAC with SECRET_KEY, not a bare hash: the cache holds no email address,
-        # and a dump of it cannot be checked against a list of known ones.
-        ident = salted_hmac(self.scope, normalized, algorithm="sha256").hexdigest()
+        # and a dump of it cannot be checked against a list of known ones. Any length
+        # is hashed: one skipped for being long would be a way round the limit.
+        ident = salted_hmac(
+            self.scope, normalized.encode("utf-8", "surrogatepass"), algorithm="sha256"
+        ).hexdigest()
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 

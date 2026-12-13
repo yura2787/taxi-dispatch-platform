@@ -82,6 +82,28 @@ class TestLoginLimits:
 
         assert_throttled(log_in(api_client, email="VICTIM@EXAMPLE.COM", ip="198.51.100.99"))
 
+    # Padding longer than any real email: the login trims it before checking the
+    # length, so the limit has to look at the trimmed email too.
+    @pytest.mark.parametrize("padding", [" " * 300, "\t" * 300, "　" * 300])
+    def test_email_padded_past_any_real_length_still_counts_for_its_account(
+        self, api_client, padding
+    ):
+        for attempt in range(20):
+            response = log_in(
+                api_client, email=f"victim@example.com{padding}", ip=f"198.51.100.{attempt}"
+            )
+            # A password check, not a 400: the padding reaches the login itself.
+            assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+        assert_throttled(log_in(api_client, email="victim@example.com", ip="198.51.100.99"))
+
+    def test_email_of_any_length_has_a_counter_of_its_own(self, api_client):
+        long_email = f"{'x' * 300}@example.com"
+        for attempt in range(20):
+            log_in(api_client, email=long_email, ip=f"198.51.100.{attempt}")
+
+        assert_throttled(log_in(api_client, email=long_email, ip="198.51.100.99"))
+
     def test_forged_first_forwarded_address_does_not_reset_the_count(self, api_client):
         # nginx appends the address it saw to whatever the client sent; only that
         # last one counts (NUM_PROXIES = 1), whatever the client puts before it.
