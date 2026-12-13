@@ -8,3 +8,5 @@ urlpatterns = [
     path("api/health/", health),
     path("api/", include("apps.accounts.urls")),
 ]
+
+handler404 = "config.errors.not_found"
