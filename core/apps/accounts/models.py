@@ -3,7 +3,7 @@ from decimal import Decimal
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
-from django.db import models
+from django.db import models, transaction
 from django.db.models.functions import Lower
 
 from .managers import EMAIL_MAX_LENGTH, UserManager
@@ -68,11 +68,40 @@ class User(AbstractUser):
     def __str__(self):
         return self.email
 
+    # Set by set_unusable_password() until the user is saved; see save().
+    _password_turned_off = False
+
     def save(self, *args, **kwargs):
         # Also for a user saved around the manager (User(...).save(), objects.create):
         # login looks the email up normalised, so a mixed-case one could never log in.
         self.email = self.__class__.objects.normalize_email(self.email)
-        super().save(*args, **kwargs)
+
+        # Whether this save changes the password of an existing user, read before
+        # AbstractBaseUser.save() clears _password. Django sets that flag in
+        # set_password() only, and clears it when it rehashes the same password with
+        # a newer hasher at login: not a change. A new user has no sessions yet.
+        update_fields = kwargs.get("update_fields")
+        saves_password = update_fields is None or "password" in update_fields
+        changed = self._password is not None or self._password_turned_off
+        if saves_password and changed and not self._state.adding:
+            # A new password ends every session, wherever it was set: the API, the
+            # admin, `manage.py changepassword`. Both or neither: a password saved
+            # without its revocation would leave a thief's refresh token working.
+            with transaction.atomic(using=kwargs.get("using")):
+                super().save(*args, **kwargs)
+                from .services import revoke_refresh_tokens  # services imports this module
+
+                revoke_refresh_tokens(self)
+        else:
+            super().save(*args, **kwargs)
+        if saves_password:
+            self._password_turned_off = False
+
+    def set_unusable_password(self):
+        # Django does not count this as a password change, but turning password login
+        # off (the admin offers it for a compromised account) must end the sessions too.
+        super().set_unusable_password()
+        self._password_turned_off = True
 
     def clean(self):
         super().clean()  # normalises the email through UserManager.normalize_email

@@ -29,7 +29,8 @@ from rest_framework_simplejwt import authentication, tokens
 from rest_framework_simplejwt.backends import TokenBackend
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from rest_framework_simplejwt.settings import api_settings
-from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+from rest_framework_simplejwt.utils import datetime_from_epoch
 
 from .keys import key_id
 
@@ -119,7 +120,14 @@ class RefreshToken(tokens.RefreshToken):
         token[api_settings.USER_ID_CLAIM] = user.pk
         token["role"] = user.role
         token["name"] = user.full_name
-        token.outstand()
+        # Recorded with the user at hand: outstand() would look them up again by id.
+        OutstandingToken.objects.create(
+            user=user,
+            jti=token[api_settings.JTI_CLAIM],
+            token=str(token),
+            created_at=token.current_time,
+            expires_at=datetime_from_epoch(token["exp"]),
+        )
         return token
 
 
@@ -142,8 +150,9 @@ def rotate_refresh(raw_refresh):
     refresh = _parse_refresh(raw_refresh, log_reuse=True)
 
     with transaction.atomic():
-        # Locks the user's row, as a password change does: a change made while this
-        # runs either sees the new token and revokes it, or makes this wait and fail.
+        # Locks the user's row, as the UPDATE of a new password does (User.save): a
+        # change made while this runs either sees the new token and revokes it, or
+        # makes this wait and fail.
         user = _active_user(refresh.get(api_settings.USER_ID_CLAIM))
         if user is None:
             raise InvalidToken("The user of the token is deleted or deactivated.")

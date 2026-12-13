@@ -1,9 +1,12 @@
 """Password change: the new password works, and every session has to log in again."""
 
+import io
 import logging
 from unittest import mock
 
 import pytest
+from django.contrib.auth.hashers import make_password
+from django.core.management import call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -11,6 +14,7 @@ from rest_framework import status
 
 from apps.accounts import services
 from apps.accounts.tokens import RefreshToken, rotate_refresh
+from config.settings import base as base_settings
 from factories import DEFAULT_PASSWORD, make_passenger
 
 CHANGE_URL = reverse("accounts:password-change")
@@ -170,6 +174,122 @@ class TestPasswordChange:
 
     def test_get_is_not_allowed(self, client):
         assert client.get(CHANGE_URL).status_code == status.HTTP_405_METHOD_NOT_ALLOWED
+
+
+@pytest.mark.django_db
+class TestEveryWayOfSettingAPassword:
+    """Not only the API: a password set or turned off anywhere ends every session, and
+    nothing but such a change does."""
+
+    @pytest.fixture
+    def session(self, passenger):
+        """A refresh token of ``passenger``, as one of their logged-in devices holds it."""
+        return RefreshToken.for_user(passenger)
+
+    def assert_ended(self, api_client, session):
+        response = refresh_with(api_client, session)
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        assert response.json()["error"]["code"] == "token_invalid"
+
+    def assert_alive(self, api_client, session):
+        assert refresh_with(api_client, session).status_code == status.HTTP_200_OK
+
+    def test_new_password_set_in_the_admin_ends_the_sessions(
+        self, admin_client, api_client, passenger, session
+    ):
+        url = reverse("admin:auth_user_password_change", args=[passenger.pk])
+
+        response = admin_client.post(
+            url, {"usable_password": "true", "password1": NEW_PASSWORD, "password2": NEW_PASSWORD}
+        )
+
+        # Back to the user's page: the admin saved it (a failure stays on this page).
+        assert response["Location"] == reverse("admin:accounts_user_change", args=[passenger.pk])
+        self.assert_ended(api_client, session)
+        assert log_in(api_client, passenger.email, NEW_PASSWORD).status_code == status.HTTP_200_OK
+
+    def test_password_login_turned_off_in_the_admin_ends_the_sessions(
+        self, admin_client, api_client, passenger, session
+    ):
+        # What an admin does with a compromised account.
+        url = reverse("admin:auth_user_password_change", args=[passenger.pk])
+
+        # The admin acts only on its "Disable password-based authentication" button.
+        response = admin_client.post(url, {"usable_password": "false", "unset-password": "1"})
+
+        assert response["Location"] == reverse("admin:accounts_user_change", args=[passenger.pk])
+        passenger.refresh_from_db()
+        assert not passenger.has_usable_password()
+        self.assert_ended(api_client, session)
+
+    def test_changepassword_command_ends_the_sessions(self, api_client, passenger, session):
+        with mock.patch(
+            "django.contrib.auth.management.commands.changepassword.getpass.getpass",
+            return_value=NEW_PASSWORD,
+        ):
+            call_command("changepassword", passenger.email, stdout=io.StringIO())
+
+        self.assert_ended(api_client, session)
+
+    def test_failed_revocation_leaves_the_password_and_the_sessions_as_they_were(
+        self, api_client, passenger, session
+    ):
+        passenger.set_password(NEW_PASSWORD)
+        with (
+            mock.patch.object(
+                services.BlacklistedToken.objects, "bulk_create", side_effect=RuntimeError
+            ),
+            pytest.raises(RuntimeError),
+        ):
+            passenger.save()
+
+        passenger.refresh_from_db()
+        assert passenger.check_password(DEFAULT_PASSWORD)
+        self.assert_alive(api_client, session)
+
+    def test_rehash_by_a_newer_hasher_at_login_keeps_the_sessions(
+        self, settings, api_client, passenger, session
+    ):
+        # The same password, only stored better: not a change, so no one is logged out.
+        settings.PASSWORD_HASHERS = base_settings.PASSWORD_HASHERS
+        passenger.password = make_password(DEFAULT_PASSWORD, hasher="pbkdf2_sha256")
+        passenger.save(update_fields=["password"])
+
+        assert log_in(api_client, passenger.email, DEFAULT_PASSWORD).status_code == 200
+
+        passenger.refresh_from_db()
+        assert passenger.password.startswith("argon2")  # the rehash did happen
+        self.assert_alive(api_client, session)
+
+    def test_saving_other_fields_keeps_the_sessions(self, api_client, passenger, session):
+        passenger.first_name = "Oksana"
+        passenger.save()
+
+        self.assert_alive(api_client, session)
+
+    def test_password_left_out_of_the_save_keeps_the_sessions(self, api_client, passenger, session):
+        passenger.set_password(NEW_PASSWORD)
+        passenger.save(update_fields=["first_name"])
+
+        passenger.refresh_from_db()
+        assert passenger.check_password(DEFAULT_PASSWORD)  # not saved, so not changed
+        self.assert_alive(api_client, session)
+
+    def test_turned_off_password_ends_the_sessions_only_once(self, api_client, passenger):
+        passenger.set_unusable_password()
+        passenger.save()
+        later = RefreshToken.for_user(passenger)  # e.g. a session an admin made since
+
+        passenger.first_name = "Oksana"
+        passenger.save()
+
+        self.assert_alive(api_client, later)
+
+    def test_new_user_revokes_nothing(self, caplog):
+        with caplog.at_level(logging.INFO, logger="apps.accounts.services"):
+            make_passenger(email="new@example.com")
+
+        assert "Password changed" not in caplog.text
 
 
 @pytest.mark.django_db
