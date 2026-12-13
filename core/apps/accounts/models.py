@@ -6,7 +6,7 @@ from django.core.validators import RegexValidator
 from django.db import models
 from django.db.models.functions import Lower
 
-from .managers import UserManager
+from .managers import EMAIL_MAX_LENGTH, UserManager
 
 
 class Role(models.TextChoices):
@@ -37,7 +37,7 @@ class User(AbstractUser):
     username = None
     # unique=True is what Django's auth checks require of USERNAME_FIELD; the
     # case-insensitive constraint below is the real rule.
-    email = models.EmailField("email address", unique=True)
+    email = models.EmailField("email address", max_length=EMAIL_MAX_LENGTH, unique=True)
     # Required at registration, empty only for admins made by `createsuperuser`.
     # Not unique: nothing confirms that the number belongs to the user (no SMS).
     phone = models.CharField(max_length=16, blank=True, validators=[phone_validator])
@@ -76,9 +76,16 @@ class User(AbstractUser):
 
     def clean(self):
         super().clean()  # normalises the email through UserManager.normalize_email
+        errors = {}
+        # clean_fields() checked the length as typed, before the normalisation above.
+        if len(self.email) > EMAIL_MAX_LENGTH:
+            errors["email"] = ValidationError(
+                f"Ensure this value has at most {EMAIL_MAX_LENGTH} characters in lower case "
+                f"(it has {len(self.email)}).",
+                code="max_length",
+            )
         # Keyed by the flag, not by role: the role is fixed once the user exists,
         # so the flag is what the admin has to change.
-        errors = {}
         if self.is_superuser and self.role != Role.ADMIN:
             errors["is_superuser"] = "Only a user with the admin role can be a superuser."
         if self.is_staff and self.role != Role.ADMIN:

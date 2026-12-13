@@ -10,6 +10,7 @@ from rest_framework.fields import get_error_detail
 
 from apps.drivers.models import DriverProfile
 
+from .managers import EMAIL_MAX_LENGTH
 from .models import PassengerProfile, Role, User, phone_validator
 
 EMAIL_TAKEN = "A user with this email already exists."
@@ -57,7 +58,7 @@ class RegisterSerializer(PersonSerializer):
     ignored, so nobody can register as an admin or a dispatcher.
     """
 
-    email = serializers.EmailField(max_length=254, validators=TEXT)
+    email = serializers.EmailField(max_length=EMAIL_MAX_LENGTH, validators=TEXT)
     # Kept exactly as typed: a space is a legitimate part of a password. Capped so a
     # huge body cannot keep the hasher busy.
     password = serializers.CharField(
@@ -66,6 +67,13 @@ class RegisterSerializer(PersonSerializer):
 
     def validate_email(self, value):
         email = User.objects.normalize_email(value)
+        # max_length above is checked as typed; lower case can make it longer than
+        # the column, which would fail in the database with a 500.
+        if len(email) > EMAIL_MAX_LENGTH:
+            raise serializers.ValidationError(
+                f"Ensure this field has no more than {EMAIL_MAX_LENGTH} characters.",
+                code="max_length",
+            )
         # Telling that an email is taken cannot be hidden without email confirmation;
         # registration is rate-limited instead.
         if User.objects.filter(email=email).exists():

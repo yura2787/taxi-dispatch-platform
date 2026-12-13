@@ -185,6 +185,17 @@ class TestInvalidRegistration:
         assert code in field_codes(response, field)
         assert not User.objects.exists()
 
+    def test_email_too_long_once_in_lower_case_is_max_length_not_500(
+        self, api_client, email_too_long_in_lower_case
+    ):
+        body = sign_up(email=email_too_long_in_lower_case)
+
+        response = api_client.post(PASSENGER_URL, body, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert field_codes(response, "email") == ["max_length"]
+        assert not User.objects.exists()
+
     @pytest.mark.parametrize("field", ["email", "password", "first_name", "last_name", "phone"])
     def test_every_field_is_required(self, api_client, field):
         body = sign_up()

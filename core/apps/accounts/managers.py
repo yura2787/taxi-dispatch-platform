@@ -2,6 +2,11 @@
 
 from django.contrib.auth.base_user import BaseUserManager
 
+# The length of the email column (EmailField's own default). Checked once more after
+# normalize_email: lower case can lengthen an address ("İ".lower() is two characters),
+# so an email that fits as typed may not fit as stored.
+EMAIL_MAX_LENGTH = 254
+
 
 class UserManager(BaseUserManager):
     use_in_migrations = True
@@ -27,6 +32,11 @@ class UserManager(BaseUserManager):
         email = self.normalize_email(email)
         if not email:
             raise ValueError("The email must be set")
+        # A clear error instead of the database's "value too long" DataError.
+        if len(email) > EMAIL_MAX_LENGTH:
+            raise ValueError(
+                f"The email is longer than {EMAIL_MAX_LENGTH} characters in lower case"
+            )
         user = self.model(email=email, **extra_fields)
         user.set_password(password)
         user.save(using=self._db)

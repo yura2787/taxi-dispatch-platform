@@ -47,6 +47,27 @@ class TestEmail:
         with pytest.raises(ValueError, match="email must be set"):
             User.objects.create_user(email="  ", password=DEFAULT_PASSWORD)
 
+    def test_email_too_long_once_in_lower_case_is_refused_before_the_database(
+        self, email_too_long_in_lower_case
+    ):
+        with pytest.raises(ValueError, match="longer than 254"):
+            User.objects.create_user(email=email_too_long_in_lower_case, password=DEFAULT_PASSWORD)
+
+        assert not User.objects.exists()
+
+    def test_full_clean_reports_an_email_too_long_once_in_lower_case(
+        self, email_too_long_in_lower_case
+    ):
+        user = User(email=email_too_long_in_lower_case, role=Role.PASSENGER)
+        user.set_unusable_password()
+
+        with pytest.raises(ValidationError) as exc_info:
+            user.full_clean()
+
+        # As typed it fits, so only the check after the normalisation catches it.
+        assert [error.code for error in exc_info.value.error_dict["email"]] == ["max_length"]
+        assert set(exc_info.value.error_dict) == {"email"}
+
     def test_natural_key_lookup_ignores_letter_case(self):
         user = make_user(email="olena@example.com")
 

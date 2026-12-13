@@ -179,6 +179,14 @@ class TestFailedLogin:
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
         assert response.json()["error"]["code"] == "invalid_credentials"
 
+    def test_email_too_long_for_any_account_is_just_another_unknown_email(
+        self, api_client, email_too_long_in_lower_case
+    ):
+        response = log_in(api_client, email_too_long_in_lower_case)
+
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        assert response.json()["error"]["code"] == "invalid_credentials"
+
     def test_failed_login_issues_no_token_and_records_no_login(self, api_client, passenger):
         response = log_in(api_client, passenger.email, "Wrong-pass-123")
 

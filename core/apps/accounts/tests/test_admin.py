@@ -341,6 +341,15 @@ class TestAddUser:
         assert response.status_code == 302
         assert not User.objects.get(email="iryna@example.com").has_usable_password()
 
+    def test_email_too_long_once_in_lower_case_shows_a_form_error(
+        self, admin_client, email_too_long_in_lower_case
+    ):
+        response = admin_client.post(ADD_URL, new_user_form(email=email_too_long_in_lower_case))
+
+        assert response.status_code == 200
+        assert set(form_errors(response)) == {"email"}
+        assert not User.objects.filter(role=Role.DISPATCHER).exists()
+
     def test_email_taken_in_another_case_shows_a_form_error(self, admin_client):
         make_user(email="iryna@example.com")
 
