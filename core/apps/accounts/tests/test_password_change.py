@@ -2,17 +2,20 @@
 
 import io
 import logging
+import threading
+import time
 from unittest import mock
 
 import pytest
 from django.contrib.auth.hashers import make_password
 from django.core.management import call_command
-from django.db import connection
-from django.test.utils import CaptureQueriesContext
+from django.db import connection, connections
 from django.urls import reverse
 from rest_framework import status
+from rest_framework_simplejwt.exceptions import InvalidToken
 
-from apps.accounts import services
+from apps.accounts import services, tokens
+from apps.accounts.models import User
 from apps.accounts.tokens import RefreshToken, rotate_refresh
 from config.settings import base as base_settings
 from factories import DEFAULT_PASSWORD, make_passenger
@@ -292,16 +295,70 @@ class TestEveryWayOfSettingAPassword:
         assert "Password changed" not in caplog.text
 
 
-@pytest.mark.django_db
-def test_refresh_locks_the_user_as_a_password_change_does(passenger):
-    # Without the lock, a refresh running during a change could issue a token the
-    # change does not see, and that token would outlive the new password.
-    refresh = RefreshToken.for_user(passenger)
+def wait_until_blocked_or_done(thread, timeout=5):
+    """Returns once ``thread`` waits for a lock in Postgres, or has finished."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not thread.is_alive():
+            return
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            if cursor.fetchone()[0]:
+                return
+        time.sleep(0.01)
+    pytest.fail("The password change neither waited for a lock nor finished.")
 
-    with CaptureQueriesContext(connection) as queries:
-        rotate_refresh(str(refresh))
 
-    assert any(
-        "FOR UPDATE" in query["sql"] and "accounts_user" in query["sql"]
-        for query in queries.captured_queries
-    )
+def in_thread(target, outcome, name):
+    """``target`` in a thread of its own, so on a connection of its own, as in
+    another worker; its result or exception lands in ``outcome[name]``."""
+
+    def run():
+        try:
+            outcome[name] = target()
+        except Exception as exc:  # noqa: BLE001 - reported by the test, not lost
+            outcome[name] = exc
+        finally:
+            connections.close_all()  # this thread's connections only
+
+    thread = threading.Thread(target=run, name=name)
+    thread.start()
+    return thread
+
+
+@pytest.mark.django_db(transaction=True)
+def test_refresh_in_flight_during_a_password_change_does_not_outlive_it(passenger):
+    # The race: a refresh has issued a new pair but not committed it when the password
+    # changes. Unless the change waits for that commit (the refresh locks the user's
+    # row), it does not see the new token, which then outlives the new password.
+    old_refresh = str(RefreshToken.for_user(passenger))
+    issued, release = threading.Event(), threading.Event()
+    real_token_pair = tokens.token_pair
+
+    def token_pair_then_pause(user):
+        pair = real_token_pair(user)
+        issued.set()
+        release.wait(timeout=10)  # the refresh's transaction stays open meanwhile
+        return pair
+
+    def change():
+        services.change_password(User.objects.get(pk=passenger.pk), NEW_PASSWORD)
+
+    outcome = {}
+    with mock.patch.object(tokens, "token_pair", token_pair_then_pause):
+        refreshing = in_thread(lambda: rotate_refresh(old_refresh), outcome, "refresh")
+        assert issued.wait(timeout=10), "the refresh never issued its pair"
+        changing = in_thread(change, outcome, "change")
+        wait_until_blocked_or_done(changing)
+        release.set()
+        refreshing.join(timeout=10)
+        changing.join(timeout=10)
+
+    assert not refreshing.is_alive() and not changing.is_alive()
+    assert outcome["change"] is None
+    new_refresh = outcome["refresh"]["refresh"]  # the refresh itself went through
+    with pytest.raises(InvalidToken):
+        rotate_refresh(new_refresh)

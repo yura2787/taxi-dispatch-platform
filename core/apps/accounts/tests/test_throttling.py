@@ -14,6 +14,7 @@ from rest_framework import status
 
 from apps.accounts.throttles import IPRateThrottle, client_network, refused_for
 from apps.accounts.tokens import RefreshToken
+from config.settings import base as base_settings
 from conftest import TEST_KEY_PREFIX, TEST_REDIS_URL
 from factories import DEFAULT_PASSWORD, make_passenger
 
@@ -21,6 +22,11 @@ LOGIN_URL = reverse("accounts:login")
 REFRESH_URL = reverse("accounts:token-refresh")
 REGISTER_URL = reverse("accounts:register")
 CHANGE_URL = reverse("accounts:password-change")
+# More requests than the highest of the rates (whatever the period) lets through.
+MORE_THAN_ANY_LIMIT = 1 + max(
+    int(rate.split("/")[0])
+    for rate in base_settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"].values()
+)
 
 
 def log_in(client, email="nobody@example.com", ip="203.0.113.1", **headers):
@@ -208,25 +214,30 @@ class TestOtherLimits:
 
     def test_logout_and_me_have_no_limits(self, auth_client, passenger, api_client):
         client = auth_client(passenger)
-        for _ in range(40):
+
+        for _ in range(MORE_THAN_ANY_LIMIT):
             assert client.get(reverse("accounts:me")).status_code == status.HTTP_200_OK
-        refresh = str(RefreshToken.for_user(passenger))
-        response = api_client.post(reverse("accounts:logout"), {"refresh": refresh}, format="json")
-        assert response.status_code == status.HTTP_204_NO_CONTENT
+        for _ in range(MORE_THAN_ANY_LIMIT):
+            refresh = str(RefreshToken.for_user(passenger))
+            response = api_client.post(
+                reverse("accounts:logout"), {"refresh": refresh}, format="json"
+            )
+            assert response.status_code == status.HTTP_204_NO_CONTENT
 
 
 @pytest.mark.django_db
 class TestCountersDoNotLeakBetweenTests:
-    # Run in this order: the first one uses the whole IP limit up, and the second
-    # would be refused if the cache were not cleared between tests (conftest.py).
-    def test_a_uses_the_whole_limit_up(self, api_client):
-        for attempt in range(11):
+    # The same test twice: whichever runs second would be refused at once if the
+    # cache were not cleared between tests (conftest.py). Either alone, in any order,
+    # passes as well.
+    @pytest.mark.parametrize("run", [1, 2])
+    def test_each_test_starts_with_a_fresh_limit(self, api_client, run):
+        assert log_in(api_client).status_code == status.HTTP_401_UNAUTHORIZED
+
+        for attempt in range(10):
             response = log_in(api_client, email=f"user{attempt}@example.com")
 
-        assert_throttled(response)
-
-    def test_b_starts_with_a_fresh_limit(self, api_client):
-        assert log_in(api_client).status_code == status.HTTP_401_UNAUTHORIZED
+        assert_throttled(response)  # and leaves the limit used up for the next one
 
 
 # ---- The sliding window, with the time set rather than waited for
