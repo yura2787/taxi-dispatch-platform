@@ -119,6 +119,26 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+# Our own code (apps.*) logs from INFO up to stderr, where `docker compose logs` reads
+# it: why a token was refused, a password changed, a refresh token reused. Without a
+# handler Python prints only warnings and above, so those INFO lines were lost.
+# Django's own loggers keep their defaults; the format is realtime's.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "plain": {"format": "%(levelname)s %(name)s: %(message)s"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "plain"},
+    },
+    "loggers": {
+        # Propagates as usual: nothing above has a handler outside the tests, where
+        # pytest's caplog listens at the root.
+        "apps": {"handlers": ["console"], "level": "INFO"},
+    },
+}
+
 # The JSON API (everything under /api/). Only the Django admin uses sessions, so the
 # API needs no CSRF protection: it is authenticated by a header, not a cookie.
 REST_FRAMEWORK = {
