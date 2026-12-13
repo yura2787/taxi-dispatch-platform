@@ -84,7 +84,11 @@ class TestLoginLimits:
 
     # Padding longer than any real email: the login trims it before checking the
     # length, so the limit has to look at the trimmed email too.
-    @pytest.mark.parametrize("padding", [" " * 300, "\t" * 300, "　" * 300])
+    @pytest.mark.parametrize(
+        "padding",
+        [" " * 300, "\t" * 300, "　" * 300],
+        ids=["spaces", "tabs", "ideographic-spaces"],
+    )
     def test_email_padded_past_any_real_length_still_counts_for_its_account(
         self, api_client, padding
     ):
