@@ -1,13 +1,20 @@
-"""Rate limits of the auth endpoints: guessing runs out, and a forged header does not
-reset the count. The cache is in-process here (LocMemCache) and empty in every test."""
+"""Rate limits of the auth endpoints: guessing runs out, a forged header does not reset
+the count, and parallel requests do not get past the limit. The cache is in-process
+(LocMemCache) and empty in every test, except where a real Redis is needed to race."""
+
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from django.core.cache import cache
+from django.test import RequestFactory
 from django.urls import reverse
+from redis import Redis
 from rest_framework import status
 
-from apps.accounts.throttles import client_network
+from apps.accounts.throttles import IPRateThrottle, client_network, refused_for
 from apps.accounts.tokens import RefreshToken
+from conftest import TEST_KEY_PREFIX, TEST_REDIS_URL
 from factories import DEFAULT_PASSWORD, make_passenger
 
 LOGIN_URL = reverse("accounts:login")
@@ -220,3 +227,148 @@ class TestCountersDoNotLeakBetweenTests:
 
     def test_b_starts_with_a_fresh_limit(self, api_client):
         assert log_in(api_client).status_code == status.HTTP_401_UNAUTHORIZED
+
+
+# ---- The sliding window, with the time set rather than waited for
+
+LIMIT = 10
+MINUTE = 60
+# The start of a window: the windows are aligned to the epoch.
+WINDOW_START = 100 * MINUTE
+
+
+def wait_for(*, previous, current, elapsed):
+    return refused_for(
+        previous=previous, current=current, elapsed=elapsed, duration=MINUTE, limit=LIMIT
+    )
+
+
+class TestRefusedFor:
+    def test_requests_within_the_limit_go_on(self):
+        assert wait_for(previous=0, current=LIMIT, elapsed=30) is None
+
+    def test_previous_window_counts_by_the_share_of_it_still_inside(self):
+        # Half of the previous minute lies in the last 60 s: 10 / 2 + 5 = 10.
+        assert wait_for(previous=10, current=5, elapsed=30) is None
+        assert wait_for(previous=10, current=6, elapsed=30) is not None
+
+    def test_burst_at_the_edge_of_two_windows_does_not_double_the_limit(self):
+        # 10 in the last second of one window: the next one is not a fresh start.
+        assert wait_for(previous=10, current=1, elapsed=0.5) is not None
+
+    @pytest.mark.parametrize(
+        ("previous", "current", "elapsed"),
+        [(0, 11, 20), (10, 6, 30), (10, 1, 0.5), (7, 11, 59), (3, 11, 1)],
+        ids=["full-window", "previous-sliding-out", "edge-burst", "end-of-window", "long-wait"],
+    )
+    def test_wait_is_exactly_until_the_next_request_fits(self, previous, current, elapsed):
+        wait = wait_for(previous=previous, current=current, elapsed=elapsed)
+        counted = current - 1  # the refused request is not counted
+
+        def next_request_fits(after):
+            moment = elapsed + after
+            if moment < MINUTE:
+                return wait_for(previous=previous, current=counted + 1, elapsed=moment) is None
+            # In the next window, where this one is the previous.
+            return wait_for(previous=counted, current=1, elapsed=moment - MINUTE) is None
+
+        assert next_request_fits(wait + 1e-6)
+        assert not next_request_fits(wait - 1e-3)
+
+
+class MinuteThrottle(IPRateThrottle):
+    scope = "test"
+    rate = f"{LIMIT}/min"
+
+
+def ask(at, ip="203.0.113.1"):
+    """One request to MinuteThrottle at the time ``at``: (let through, the throttle)."""
+    throttle = MinuteThrottle()
+    throttle.timer = lambda: at
+    allowed = throttle.allow_request(RequestFactory().get("/", REMOTE_ADDR=ip), None)
+    return allowed, throttle
+
+
+class TestSlidingWindowThrottle:
+    def test_refused_requests_do_not_count(self):
+        for _ in range(LIMIT):
+            ask(WINDOW_START)
+        for _ in range(50):
+            assert not ask(WINDOW_START + 10)[0]
+
+        # 6 s into the next minute, 1 of the 10 has slid out: room for exactly one,
+        # which there would not be if the 50 refused ones had counted.
+        assert ask(WINDOW_START + MINUTE + 6)[0]
+        assert not ask(WINDOW_START + MINUTE + 6)[0]
+
+    def test_burst_at_the_edge_of_two_windows_is_still_limited(self):
+        for _ in range(LIMIT):
+            assert ask(WINDOW_START + MINUTE - 1)[0]
+
+        assert not ask(WINDOW_START + MINUTE + 0.5)[0]
+
+    def test_retry_after_is_when_the_next_request_gets_through(self):
+        for _ in range(LIMIT):
+            ask(WINDOW_START + 20)
+
+        allowed, throttle = ask(WINDOW_START + 20)
+        wait = throttle.wait()
+
+        assert not allowed
+        assert not ask(WINDOW_START + 20 + wait - 0.01)[0]
+        assert ask(WINDOW_START + 20 + wait)[0]
+
+    def test_rate_of_none_turns_the_limit_off_as_in_drf(self):
+        class Unlimited(MinuteThrottle):
+            rate = None
+
+            def get_rate(self):
+                return None  # what "scope": None in DEFAULT_THROTTLE_RATES gives
+
+        throttle = Unlimited()
+
+        assert all(
+            throttle.allow_request(RequestFactory().get("/"), None) for _ in range(LIMIT + 1)
+        )
+
+    def test_other_clients_have_counters_of_their_own(self):
+        for _ in range(LIMIT + 1):
+            ask(WINDOW_START)
+
+        assert ask(WINDOW_START, ip="203.0.113.2")[0]
+
+
+class TestOnRealRedis:
+    """What LocMemCache cannot show: requests in parallel, over the network."""
+
+    @pytest.fixture(autouse=True)
+    def _count_in_redis(self, redis_cache, monkeypatch):
+        monkeypatch.setattr(MinuteThrottle, "cache", redis_cache)
+
+    def test_parallel_requests_never_get_past_the_limit(self):
+        # DRF's own throttle let 13 of 40 logins at once through a limit of 10.
+        requests = 40
+        start = threading.Barrier(requests)
+
+        def attempt(_):
+            throttle = MinuteThrottle()
+            request = RequestFactory().get("/", REMOTE_ADDR="203.0.113.1")
+            start.wait()  # all at once, not one after another
+            return throttle.allow_request(request, None)
+
+        with ThreadPoolExecutor(max_workers=requests) as pool:
+            let_through = list(pool.map(attempt, range(requests)))
+
+        assert let_through.count(True) == LIMIT
+
+    def test_counters_expire_after_two_windows(self):
+        ask(WINDOW_START)
+        client = Redis.from_url(TEST_REDIS_URL)
+
+        keys = list(client.scan_iter(f"{TEST_KEY_PREFIX}:*"))
+        ttls = [client.ttl(key) for key in keys]
+        client.close()
+
+        # One counter, kept for this window and the next one, which still weighs it.
+        assert len(keys) == 1
+        assert 0 < ttls[0] <= 2 * MINUTE
