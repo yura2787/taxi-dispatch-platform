@@ -1,0 +1,13 @@
+# Never baked into the image: secrets, keys and local state. In dev the code is
+# bind-mounted anyway; the JWT keys are mounted from ../keys at run time.
+.env
+.env.*
+keys/
+**/*.pem
+.venv/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/

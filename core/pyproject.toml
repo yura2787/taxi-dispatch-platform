@@ -6,6 +6,13 @@ dependencies = [
     "django>=5.2,<5.3",
     "psycopg[binary]>=3.3,<4",
     "gunicorn>=26.2,<27",
+    "argon2-cffi>=25.1,<26",
+    "djangorestframework>=3.18,<4",
+    "cryptography>=46,<52",
+    "djangorestframework-simplejwt>=5.5,<6",
+    "pyjwt[crypto]>=2.10,<3",
+    # The client behind Django's built-in RedisCache; the same bound as in realtime.
+    "redis>=8.1,<9",
 ]
 
 [dependency-groups]

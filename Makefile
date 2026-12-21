@@ -1,4 +1,5 @@
-.PHONY: up down logs ps migrate test lint osrm seed-drivers sim loadtest check-osrm-map
+.PHONY: up down logs ps migrate test lint osrm seed-drivers sim loadtest check-osrm-map \
+	jwt-keys check-jwt-keys
 
 # Keep in sync with the ruff version in .github/workflows/ci.yml.
 RUFF_VERSION := 0.16.10
@@ -7,15 +8,45 @@ RUFF := docker run --rm -v "$(CURDIR)":/io -w /io ghcr.io/astral-sh/ruff:$(RUFF_
 # Written by infra/osrm/prepare.sh once the graph is complete.
 OSRM_STAMP := infra/osrm/data/chernivtsi.stamp
 
+# The RSA pair that signs JWTs (made by `make jwt-keys`, ignored by git).
+JWT_PRIVATE_KEY := keys/jwt_private.pem
+JWT_PUBLIC_KEY := keys/jwt_public.pem
+
 # --renew-anon-volumes: the frontend's anonymous node_modules volume would otherwise
 # survive a rebuild and hide newly installed npm packages. Named volumes (data) are kept.
 # Without a graph, osrm is not started at all (it would only exit with an error).
-up:
+up: check-jwt-keys
 	@if [ -f $(OSRM_STAMP) ]; then \
 		docker compose up -d --build --renew-anon-volumes; \
 	else \
 		printf '\033[33m%s\033[0m\n' "No OSRM map - run 'make osrm'. The app will work without routes."; \
 		docker compose up -d --build --renew-anon-volumes --scale osrm=0; \
+	fi
+
+# Makes the JWT signing pair once. Never overwrites: a new private key would log
+# everybody out. Half a pair is an error to sort out by hand, not to paper over.
+jwt-keys:
+	@if [ -f $(JWT_PRIVATE_KEY) ] && [ -f $(JWT_PUBLIC_KEY) ]; then \
+		echo "JWT keys already exist in keys/ - nothing to do."; \
+	elif [ -e $(JWT_PRIVATE_KEY) ] || [ -e $(JWT_PUBLIC_KEY) ]; then \
+		printf '\033[31m%s\033[0m\n' "Only one JWT key in keys/ - run 'rm -r keys/jwt_*.pem' and 'make jwt-keys' again (everybody will be logged out)."; \
+		exit 1; \
+	else \
+		mkdir -p keys && \
+		(umask 077 && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
+			-out $(JWT_PRIVATE_KEY) && \
+		openssl pkey -in $(JWT_PRIVATE_KEY) -pubout -out $(JWT_PUBLIC_KEY) && \
+		chmod 644 $(JWT_PUBLIC_KEY)) || \
+		{ rm -f $(JWT_PRIVATE_KEY) $(JWT_PUBLIC_KEY); echo "openssl failed - no keys written." >&2; exit 1; }; \
+		echo "JWT keys written to keys/."; \
+	fi
+
+# Docker mounts a missing file as a new empty directory with its name, and Django
+# then fails with an unreadable error, so `make up` stops here instead.
+check-jwt-keys:
+	@if [ ! -f $(JWT_PRIVATE_KEY) ] || [ ! -f $(JWT_PUBLIC_KEY) ]; then \
+		printf '\033[31m%s\033[0m\n' "No JWT keys - run 'make jwt-keys' first."; \
+		exit 1; \
 	fi
 
 # Downloads the pinned map and builds the routing graph; does nothing if it is up to date.

@@ -67,7 +67,8 @@ jobs:
       POSTGRES_PASSWORD: rideflow
       POSTGRES_HOST: localhost
       POSTGRES_PORT: "5432"
-      REDIS_URL: redis://localhost:6379/0
+      # The `redis_cache` fixture refuses DB 0 and 1, as `make test` does locally.
+      REDIS_URL: redis://localhost:6379/15
     defaults:
       run:
         working-directory: core
