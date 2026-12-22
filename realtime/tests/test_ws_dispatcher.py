@@ -33,6 +33,7 @@ from app.ws.dispatcher import DispatcherSession
 from app.ws.manager import ConnectionRegistry
 from tests.factories import CENTRE, NOW_MS, make_live_driver
 from tests.invariants import assert_driver_invariants
+from tests.redis_spy import READ_COMMANDS, spy_on
 
 TOKEN = "dev:admin:1"
 # ~3 km north of the centre.
@@ -70,11 +71,31 @@ async def ws_app(redis, store, clock, broadcaster, monkeypatch) -> AsyncIterator
     for name, value in dependencies.items():
         monkeypatch.setattr(app.state, name, value, raising=False)
     connections = open_admin_connections()
+    tasks = asyncio.all_tasks()
     yield
     # Whatever closed the page (the client, any close code), it let go of everything.
     await until(lambda: broadcaster.subscribers == 0)
     await until(lambda: open_admin_connections() == connections)
+    await until(lambda: not tasks_left_since(tasks))
     await assert_driver_invariants(redis)
+
+
+def tasks_left_since(tasks: set[asyncio.Task]) -> list[asyncio.Task]:
+    """Tasks started since `tasks` that are still running (e.g. a session's receive)."""
+    current = asyncio.current_task()
+    return [task for task in asyncio.all_tasks() - tasks if task is not current]
+
+
+@pytest.fixture
+async def lets_go_of_everything(broadcaster) -> AsyncIterator[None]:
+    """For sessions on stand-in sockets: at the end, nothing subscribed, counted or
+    still running."""
+    connections = open_admin_connections()
+    tasks = asyncio.all_tasks()
+    yield
+    await until(lambda: broadcaster.subscribers == 0)
+    await until(lambda: open_admin_connections() == connections)
+    await until(lambda: not tasks_left_since(tasks))
 
 
 @pytest.fixture
@@ -205,17 +226,23 @@ class TestSnapshots:
 
         await until(lambda: broadcaster.subscribers == 0)
 
-    async def test_watching_admin_changes_nothing_in_redis(self, ws_app, redis, store, broadcaster):
+    async def test_watching_admin_changes_nothing_in_redis(
+        self, ws_app, redis, store, broadcaster, monkeypatch
+    ):
         await make_live_driver(redis, store, driver_id=1)
         await make_live_driver(redis, store, driver_id=2, connected=False)
         before = await dump(redis)
+        spy = spy_on(redis, monkeypatch)
 
         async with connect() as ws:
             await auth(ws, broadcaster)
             await tick_and_receive(ws, broadcaster)
             await sync(ws)
+        sent = list(spy.commands)  # before the dump below adds its own
 
         assert await dump(redis) == before
+        # No write, TTL change or PUBLISH was even sent: only the snapshot's reads.
+        assert sent and set(sent) <= READ_COMMANDS
 
 
 # ---------------------------------------------------------------------------
@@ -416,6 +443,23 @@ class TestLimits:
             assert replies == ["pong"] * allowed + ["error"]
             assert await expect_close(ws) == 1008
 
+    async def test_messages_keep_a_page_open_and_silence_closes_it(
+        self, ws_app, broadcaster, monkeypatch
+    ):
+        # No loop and no tick: the page gets no snapshot, only pongs.
+        # 0.5 s idle timeout, a ping every 0.1 s: a 5x margin against a slow machine.
+        monkeypatch.setattr(config, "WS_IDLE_TIMEOUT_S", 10 * SHORT_TIMEOUT_S)
+
+        async with connect() as ws:
+            await auth(ws, broadcaster)
+            # Pings for longer than the idle timeout: each moves the deadline. With the
+            # auth that is 8 messages, within the WS_MSG_BURST of 10 (FakeClock: no refill).
+            for _ in range(7):
+                await asyncio.sleep(2 * SHORT_TIMEOUT_S)
+                await sync(ws)
+
+            assert await expect_close(ws) == 4000
+
     async def test_snapshots_do_not_keep_an_idle_page_open(
         self, ws_app, snapshot_loop, monkeypatch
     ):
@@ -498,8 +542,12 @@ class SnapshotSocket:
         close_hangs: bool = False,
         close_fails: BaseException | None = None,
         frames: tuple[str, ...] = (),
+        send_gate: asyncio.Event | None = None,
     ):
         self._send_fails = send_fails
+        # Sends wait until it is set, then go out (a link that was slow and recovers).
+        self._send_gate = send_gate
+        self.sent: list[str] = []
         self._close_hangs = close_hangs
         self._close_fails = close_fails
         self._frames = [json.dumps({"type": "auth", "data": {"token": TOKEN}}), *frames]
@@ -519,6 +567,10 @@ class SnapshotSocket:
         self.sends += 1
         if self._send_fails is not None:
             raise self._send_fails
+        if self._send_gate is not None:
+            await self._send_gate.wait()
+            self.sent.append(text)
+            return
         await asyncio.Event().wait()
 
     async def close(self, code: int, reason: str) -> None:
@@ -539,6 +591,7 @@ async def run_until_the_first_snapshot_is_sent(socket, broadcaster, clock) -> No
         await session
 
 
+@pytest.mark.usefixtures("lets_go_of_everything")
 class TestSessionEnds:
     async def test_page_that_vanished_mid_send_is_cleaned_up(self, broadcaster, clock):
         connections = open_admin_connections()
@@ -570,6 +623,7 @@ def short_send_timeouts(monkeypatch):
     monkeypatch.setattr(config, "DISPATCHER_CLOSE_TIMEOUT_S", SHORT_TIMEOUT_S)
 
 
+@pytest.mark.usefixtures("lets_go_of_everything")
 class TestSlowPages:
     async def test_page_that_does_not_take_a_snapshot_is_closed_with_1013(
         self, broadcaster, clock, short_send_timeouts, caplog
@@ -585,6 +639,31 @@ class TestSlowPages:
         assert "does not keep up" in caplog.text
         assert broadcaster.subscribers == 0
         assert open_admin_connections() == connections
+
+    async def test_page_that_catches_up_sends_only_the_latest_snapshot(self, broadcaster, clock):
+        gate = asyncio.Event()
+        socket = SnapshotSocket(send_gate=gate)
+        session = asyncio.create_task(DispatcherSession(socket, broadcaster, clock).run())
+        await until(lambda: broadcaster.subscribers == 1)
+        try:
+            assert await broadcaster.tick()
+            await until(lambda: socket.sends == 1)  # stuck sending the first one
+            first_ms = clock.now_ms()
+            skipped = sample("dispatcher_snapshot_skipped_total")
+            for _ in range(2):
+                clock.advance(2)
+                assert await broadcaster.tick()
+
+            gate.set()
+            await until(lambda: len(socket.sent) == 2)
+
+            # The first, then the newest: the one in between was replaced, not queued.
+            sent_ms = [json.loads(text)["data"]["server_ms"] for text in socket.sent]
+            assert sent_ms == [first_ms, clock.now_ms()]
+            assert sample("dispatcher_snapshot_skipped_total") == skipped + 1
+        finally:
+            session.cancel()
+            await asyncio.gather(session, return_exceptions=True)
 
     async def test_stuck_page_does_not_hold_up_the_others(self, broadcaster, clock):
         # The real 5 s send timeout: the stuck page stays stuck for the whole test.

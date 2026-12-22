@@ -17,7 +17,7 @@ from starlette.websockets import WebSocketState
 from app import config
 from app.auth import AuthError, Principal, Role, get_authenticator
 from app.metrics import WS_CLOSES
-from app.schemas.ws import AuthMessage, CloseCode, InvalidMessage
+from app.schemas.ws import AuthMessage, CloseCode, ErrorCode, InvalidMessage
 from app.ws.limits import TokenBucket
 
 logger = logging.getLogger(__name__)
@@ -33,6 +33,13 @@ _WARN_ON_CLOSE = {
 
 # For the 4403 reason; a new role without a phrase fails loudly instead of reading wrong.
 _ROLE_PHRASE = {Role.DRIVER: "a driver", Role.PASSENGER: "a passenger", Role.ADMIN: "an admin"}
+
+
+# Errors every endpoint can send, with the same text everywhere.
+SHARED_ERROR_TEXT = {
+    ErrorCode.ALREADY_AUTHENTICATED: "this connection is already authenticated",
+    ErrorCode.RATE_LIMITED: "too many messages; slow down",
+}
 
 
 class WsClose(Exception):

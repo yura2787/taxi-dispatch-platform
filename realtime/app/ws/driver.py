@@ -47,7 +47,7 @@ from app.schemas.ws import (
 )
 from app.services.drivers import DriverProfile, DriverStore, LocationUpdate, Outcome
 from app.services.locations import Location, LocationFilter, Verdict
-from app.ws.common import WsClose, authenticate, close_socket, receive_raw
+from app.ws.common import SHARED_ERROR_TEXT, WsClose, authenticate, close_socket, receive_raw
 from app.ws.limits import RateVerdict, TokenBucket
 from app.ws.manager import Connection, ConnectionRegistry
 
@@ -62,14 +62,13 @@ _REJECTIONS = {
 }
 
 _ERROR_TEXT = {
-    ErrorCode.ALREADY_AUTHENTICATED: "this connection is already authenticated",
+    **SHARED_ERROR_TEXT,
     ErrorCode.NOT_ONLINE: "the driver is offline; send go_online first",
     ErrorCode.NOT_ELIGIBLE: "the driver may not go online",
     ErrorCode.BUSY: "not possible during an offer or a trip",
     ErrorCode.LOCATION_STALE: "the point is too old",
     ErrorCode.LOCATION_OUT_OF_ORDER: "the point is older than the previous one",
     ErrorCode.LOCATION_JUMP: "the point is too far from the previous one",
-    ErrorCode.RATE_LIMITED: "too many messages; slow down",
 }
 
 

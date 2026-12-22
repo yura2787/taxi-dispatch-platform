@@ -8,6 +8,10 @@ dependencies = [
     "redis>=8.1,<9",
     "httpx>=0.28,<0.29",
     "prometheus-client>=0.26,<1",
+    # C parser of Redis replies; redis-py picks it up by itself (from 3.2 on). Without
+    # it the pure-Python parser spends ~20 ms of event loop per dispatcher snapshot of
+    # 1000 drivers, and the drivers' points wait behind it (measured in a load test).
+    "hiredis>=3.2,<4",
 ]
 
 [dependency-groups]

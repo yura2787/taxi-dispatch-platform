@@ -1,12 +1,15 @@
 """The Redis client of the realtime processes: a burst of commands larger than the
-connection pool waits for free connections instead of failing at once."""
+connection pool waits for free connections instead of failing at once, and replies
+are parsed by hiredis (C), not by the pure-Python parser."""
 
 import asyncio
 import time
 
 import pytest
 from redis.asyncio import BlockingConnectionPool
+from redis.asyncio.connection import DefaultParser
 from redis.exceptions import RedisError
+from redis.utils import HIREDIS_AVAILABLE
 
 from app import config
 from app.redis_client import create_redis
@@ -64,3 +67,16 @@ class TestPool:
                 await client.ping()
         finally:
             await holders
+
+
+class TestParser:
+    async def test_replies_are_parsed_by_hiredis(self, make_client):
+        # redis-py falls back to its pure-Python parser without a word if hiredis is
+        # missing (or older than it accepts); a dispatcher snapshot of 1000 drivers
+        # would then hold the event loop ~20 ms per tick.
+        client = make_client()
+
+        assert HIREDIS_AVAILABLE
+        assert DefaultParser.__name__ == "_AsyncHiredisParser"
+        # And the client does not pick another parser over the default one.
+        assert "parser_class" not in client.connection_pool.connection_kwargs

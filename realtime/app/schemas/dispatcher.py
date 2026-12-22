@@ -5,7 +5,7 @@ as on the driver endpoint (parse_with). The server pushes a full dispatcher_snap
 every DISPATCHER_SNAPSHOT_INTERVAL_S, so a page that reconnects has the whole city at
 once, without deltas to replay.
 
-The snapshot already has its final shape (spec 12.7, widened by ТЗ 09): trips, surge,
+The snapshot already has its final shape (spec 12.7, widened for the dispatcher map): trips, surge,
 searching and in_progress stay empty or zero until stages 3 and 6 fill them.
 """
 

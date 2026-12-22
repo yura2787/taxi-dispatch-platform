@@ -124,9 +124,13 @@ DISPATCHER_METRICS_PORT = 8002
 
 # --- Dispatcher map ---
 # (The map page of admins, served by the gateway; not the dispatcher process above.)
-# Driver states read per pipeline round trip for a snapshot, like REAPER_BATCH: 1000
-# drivers take two round trips, and no single reply grows with the city.
-SNAPSHOT_READ_BATCH = 500
+# Driver states read per pipeline round trip for a snapshot. Each reply is parsed in
+# one go on the event loop the drivers' points also need, so batches are small: 1000
+# drivers take 10 round trips of ~0.1 ms of Redis each, and no stretch of parsing
+# holds the loop for long (about 1 ms, measured with hiredis). The HMGET replies stay
+# small however big the city; the id listing before them is one reply of all ids
+# (~1000 short members, negligible; page it with ZRANGE ... LIMIT if that grows).
+SNAPSHOT_READ_BATCH = 100
 
 # A full snapshot of the city goes to every map page this often (spec 12.7): smooth
 # enough for cars that move a few metres a second, and the page interpolates between.

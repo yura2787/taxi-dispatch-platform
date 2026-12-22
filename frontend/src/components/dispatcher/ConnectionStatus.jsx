@@ -40,11 +40,19 @@ const RECONNECTING = new Set(['connecting', 'authenticating', 'reconnecting']);
  * visible banner sits outside the region and is never read out on its own.
  *
  * `ageMs` and `stale` come from useSnapshotAge(), which the page runs once
- * for this banner and for dimming the cars on the map.
+ * for this banner and for dimming the cars on the map. ageMs is null until
+ * the first snapshot: after that, a page that is connecting again is getting
+ * its data back, and says "Перепідключення…" for the whole outage, however
+ * long each new attempt takes to open.
  */
 export default function ConnectionStatus({ ageMs, stale }) {
   const status = useDispatcherStore((state) => state.status);
-  const { tone, text, hint } = STATES[status];
+  // Getting data back after an outage: one value for the status line and the
+  // banner, so the two always say the same.
+  const reconnecting = ageMs !== null && RECONNECTING.has(status);
+  const { tone, text, hint } = reconnecting
+    ? STATES.reconnecting
+    : STATES[status];
 
   return (
     <div className="conn">
@@ -59,7 +67,7 @@ export default function ConnectionStatus({ ageMs, stale }) {
       {stale ? (
         <p className="conn-stale">
           Дані {Math.floor(ageMs / 1000)} с тому
-          {RECONNECTING.has(status) ? ' · перепідключення…' : null}
+          {reconnecting ? ' · перепідключення…' : null}
         </p>
       ) : null}
     </div>

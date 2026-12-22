@@ -55,13 +55,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
 
 
-def _log_crash(task: asyncio.Task) -> None:
+def _log_crash(task: asyncio.Task[None]) -> None:
     """A background loop that died must not go unnoticed: its pages would just freeze."""
     if not task.cancelled() and (exc := task.exception()) is not None:
         logger.error("Background task %s crashed", task.get_name(), exc_info=exc)
 
 
-async def _stop_task(task: asyncio.Task, stop: asyncio.Event) -> None:
+async def _stop_task(task: asyncio.Task[None], stop: asyncio.Event) -> None:
     """Ask a background loop to stop, wait DISPATCHER_STOP_TIMEOUT_S, then cancel it.
 
     A loop that crashed earlier was already logged by _log_crash; its error is not

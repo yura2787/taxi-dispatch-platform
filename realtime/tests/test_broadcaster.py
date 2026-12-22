@@ -170,11 +170,14 @@ class StubStore:
         self.live = live
         self.failing = False
         self.reads = 0
+        # When each read started, on the event loop's clock (the one run() uses).
+        self.read_at: list[float] = []
         # Set it to hold a read until the test lets it finish (release.set()).
         self.release: asyncio.Event | None = None
 
     async def live_drivers(self) -> LiveDrivers:
         self.reads += 1
+        self.read_at.append(asyncio.get_running_loop().time())
         if self.release is not None:
             await self.release.wait()
         if self.failing:
@@ -207,8 +210,9 @@ async def taken(slot: SnapshotSlot) -> str | None:
 
 
 class TestTick:
-    async def test_every_page_gets_the_same_string(self, broadcaster):
+    async def test_every_page_gets_the_same_string(self, broadcaster, store):
         slots = [broadcaster.subscribe() for _ in range(3)]
+        builds = sample("dispatcher_snapshot_build_seconds_count")
 
         assert await broadcaster.tick() is True
 
@@ -216,6 +220,9 @@ class TestTick:
         assert isinstance(first, str)
         # Serialized once: the very same object, not three equal strings.
         assert all(text is first for text in others)
+        # And read and built once, not once per page.
+        assert store.reads == 1
+        assert sample("dispatcher_snapshot_build_seconds_count") == builds + 1
 
     async def test_snapshot_is_the_city_at_the_current_server_time(self, broadcaster, clock):
         slot = broadcaster.subscribe()
@@ -226,7 +233,7 @@ class TestTick:
         assert json.loads(await taken(slot)) == json.loads(expected)
 
     async def test_tick_without_pages_keeps_nothing_for_the_next_one(self, broadcaster, store):
-        # Not ticking without pages is the loop's job (next commit), not tick's.
+        # Not ticking without pages is the loop's job (run), not tick's.
         assert await broadcaster.tick() is True
 
         assert store.reads == 1
@@ -427,6 +434,12 @@ async def reading(store: StubStore) -> None:
             await asyncio.sleep(0)
 
 
+async def until_reads(store: StubStore, reads: int) -> None:
+    async with asyncio.timeout(2):
+        while store.reads < reads:
+            await asyncio.sleep(0)
+
+
 async def next_snapshot(slot: SnapshotSlot) -> str:
     async with asyncio.timeout(1):
         return await slot.wait()
@@ -512,9 +525,14 @@ class TestRun:
         async with asyncio.timeout(1):
             while store.reads < 3:
                 await asyncio.sleep(SHORT_INTERVAL_S)
+        reads = store.reads
 
+        await asyncio.sleep(4 * SHORT_INTERVAL_S)
+
+        # About 4 ticks in 4 intervals; a loop spinning after a failed tick would make
+        # thousands of reads in that time.
+        assert store.reads - reads <= 10
         store.failing = False
-
         assert await next_snapshot(slot)
 
     async def test_stop_while_waiting_for_pages_ends_the_loop(self, running):
@@ -550,6 +568,39 @@ class TestRun:
         # The tick in progress was completed, and no other one started.
         assert await taken(slot) is not None
         assert store.reads == 1
+
+
+class TestLoopSchedule:
+    # Real time: run() schedules on the event loop's clock. The margins are a large
+    # share of the interval, so only a broken schedule fails, not a slow machine.
+    INTERVAL_S = 0.2
+
+    async def test_slow_tick_keeps_the_schedule_without_a_burst(
+        self, broadcaster, store, running, monkeypatch
+    ):
+        monkeypatch.setattr(config, "DISPATCHER_SNAPSHOT_INTERVAL_S", self.INTERVAL_S)
+        loop = asyncio.get_running_loop()
+        store.release = asyncio.Event()
+        broadcaster.subscribe()
+        await until_reads(store, 1)
+        started = store.read_at[0]
+        # The first read takes almost three intervals (a stalled Redis).
+        loop.call_at(started + 2.9 * self.INTERVAL_S, store.release.set)
+        await store.release.wait()
+        store.release = None
+        released = loop.time()
+
+        await until_reads(store, 2)
+        # A catch-up burst would follow at once; the next real tick is 1 interval away.
+        await asyncio.sleep(0.25 * self.INTERVAL_S)
+
+        # The next tick is on the original grid (3 intervals after the first), not one
+        # interval after the slow one ended, and the ticks missed are not run at once.
+        # A schedule restarted from the slow tick would put it 1 interval after the
+        # release, i.e. at about 3.9 intervals; a late wake-up alone stays far below.
+        assert store.read_at[1] - released < 0.5 * self.INTERVAL_S
+        assert 2.9 * self.INTERVAL_S <= store.read_at[1] - started < 3.5 * self.INTERVAL_S
+        assert store.reads == 2
 
 
 class TestSchedule:

@@ -11,8 +11,14 @@ function setStatus(status) {
   act(() => useDispatcherStore.getState().setStatus(status));
 }
 
-function renderFresh() {
-  return render(<ConnectionStatus ageMs={1000} stale={false} />);
+// Before the first snapshot: no data, so no age.
+function renderFirstConnection() {
+  return render(<ConnectionStatus ageMs={null} stale={false} />);
+}
+
+// After snapshots came in: the data has an age, fresh or not.
+function renderWithData({ ageMs = 1000, stale = false } = {}) {
+  return render(<ConnectionStatus ageMs={ageMs} stale={stale} />);
 }
 
 describe('ConnectionStatus', () => {
@@ -29,7 +35,62 @@ describe('ConnectionStatus', () => {
     ['failed', "З'єднання розірвано"],
     ['no_token', 'Вхід не виконано'],
   ])('says %s in words, as the status', (status, text) => {
-    renderFresh();
+    renderFirstConnection();
+
+    setStatus(status);
+
+    expect(screen.getByRole('status')).toHaveTextContent(text);
+  });
+
+  it.each(['connecting', 'authenticating'])(
+    'says it is reconnecting while %s again after data had come in',
+    (status) => {
+      renderWithData();
+
+      setStatus(status);
+
+      // Each new attempt goes through these states; for the dispatcher it is
+      // all one outage, not a first connection.
+      expect(screen.getByRole('status')).toHaveTextContent('Перепідключення…');
+    }
+  );
+
+  it('says the same thing for the whole outage, so a screen reader hears it once', () => {
+    renderWithData();
+    const said = [];
+
+    // One outage: every reconnect attempt goes round these states.
+    for (const status of [
+      'reconnecting',
+      'connecting',
+      'authenticating',
+      'reconnecting',
+      'connecting',
+    ]) {
+      setStatus(status);
+      said.push(screen.getByRole('status').textContent);
+    }
+
+    expect(new Set(said)).toEqual(new Set(['Перепідключення…']));
+  });
+
+  it('still says connecting on the very first connection', () => {
+    renderFirstConnection();
+
+    setStatus('connecting');
+
+    expect(screen.getByRole('status')).toHaveTextContent('Підключення…');
+    expect(screen.getByRole('status')).not.toHaveTextContent(
+      'Перепідключення…'
+    );
+  });
+
+  it.each([
+    ['live', "На зв'язку"],
+    ['unauthorized', 'Сервер не прийняв вхід'],
+    ['failed', "З'єднання розірвано"],
+  ])('keeps saying %s as it is once data had come in', (status, text) => {
+    renderWithData();
 
     setStatus(status);
 
@@ -43,7 +104,7 @@ describe('ConnectionStatus', () => {
   ])(
     'tells what to do when the status is %s, in the live region',
     (status, hint) => {
-      renderFresh();
+      renderFirstConnection();
 
       setStatus(status);
 
@@ -54,7 +115,7 @@ describe('ConnectionStatus', () => {
   );
 
   it('gives no advice while things are fine', () => {
-    renderFresh();
+    renderFirstConnection();
 
     setStatus('live');
 
@@ -69,20 +130,23 @@ describe('ConnectionStatus', () => {
     expect(screen.getByText('Дані 7 с тому')).toBeInTheDocument();
   });
 
-  it('adds that the page is reconnecting when it is', () => {
-    setStatus('reconnecting');
+  it.each(['reconnecting', 'connecting', 'authenticating'])(
+    'adds that the page is reconnecting while %s',
+    (status) => {
+      setStatus(status);
 
-    render(<ConnectionStatus ageMs={12000} stale />);
+      render(<ConnectionStatus ageMs={12000} stale />);
 
-    expect(
-      screen.getByText('Дані 12 с тому · перепідключення…')
-    ).toBeInTheDocument();
-  });
+      expect(
+        screen.getByText('Дані 12 с тому · перепідключення…')
+      ).toBeInTheDocument();
+    }
+  );
 
   it('shows no age while the data is fresh', () => {
     setStatus('live');
 
-    renderFresh();
+    renderWithData();
 
     expect(screen.queryByText(/с тому/)).toBeNull();
   });
@@ -103,7 +167,7 @@ describe('ConnectionStatus', () => {
   it('says nothing about stale data while it is fresh', () => {
     setStatus('live');
 
-    renderFresh();
+    renderWithData();
 
     expect(screen.getByRole('status')).not.toHaveTextContent(/застаріли/);
   });
