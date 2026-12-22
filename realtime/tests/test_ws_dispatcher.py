@@ -272,6 +272,21 @@ class TestHandshake:
 
             assert await expect_close(ws) == 4401
 
+    async def test_details_of_a_bad_auth_message_go_to_the_log_not_to_the_client(
+        self, ws_app, caplog
+    ):
+        # The client picks the field name; a close frame has no room for a long one.
+        name = "x" * 200
+
+        async with connect() as ws:
+            await send(ws, "auth", token=TOKEN, **{name: 1})
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                await receive(ws)
+
+        assert exc_info.value.code == 4401
+        assert exc_info.value.reason == "invalid auth message"
+        assert "invalid auth message: 'data.xxx" in caplog.text
+
     @pytest.mark.parametrize("token", ["dev:driver:1", "dev:passenger:1"])
     async def test_other_roles_close_with_4403(self, ws_app, token):
         async with connect() as ws:
