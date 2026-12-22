@@ -107,12 +107,12 @@ class DriverSession:
             await self._handshake()
             await self._serve()
         except WsClose as close:
-            await self._close(close.code, close.reason)
+            await self._close(close.code, close.reason, close.detail)
         except WebSocketDisconnect:
             pass  # the client left; nothing to tell it
         except RedisError as exc:
             # Without Redis the driver's state cannot be kept; the client reconnects.
-            await self._close(CloseCode.INTERNAL_ERROR, f"Redis error: {exc}")
+            await self._close(CloseCode.INTERNAL_ERROR, "internal error", f"Redis error: {exc}")
         finally:
             await self._cleanup()
 
@@ -292,11 +292,12 @@ class DriverSession:
     async def _error(self, code: ErrorCode) -> None:
         await self._send(ErrorMessage.build(code, _ERROR_TEXT[code]))
 
-    async def _close(self, code: CloseCode, reason: str) -> None:
+    async def _close(self, code: CloseCode, reason: str, detail: str | None = None) -> None:
         await close_socket(
             self._websocket,
             code,
             reason,
+            detail,
             role=self._role,
             endpoint="driver",
             who=f"driver {self._driver_id or '?'}",

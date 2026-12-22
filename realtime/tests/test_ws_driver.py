@@ -225,6 +225,21 @@ class TestHandshake:
 
             assert await expect_close(ws) == 4401
 
+    async def test_details_of_a_bad_auth_message_go_to_the_log_not_to_the_client(
+        self, ws_app, profile, caplog
+    ):
+        # The client picks the field name; a close frame has no room for a long one.
+        name = "x" * 200
+
+        async with connect() as ws:
+            await send(ws, "auth", token=TOKEN, **{name: 1})
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                await receive(ws)
+
+        assert exc_info.value.code == 4401
+        assert exc_info.value.reason == "invalid auth message"
+        assert "invalid auth message: 'data.xxx" in caplog.text
+
     async def test_dev_tokens_are_refused_when_dev_auth_is_off(self, ws_app, profile, monkeypatch):
         monkeypatch.setattr(config, "DEV_AUTH", False)
 
@@ -700,7 +715,7 @@ async def redis_down(*args, **kwargs):
 
 class TestRedisFailures:
     async def test_redis_error_while_handling_a_message_closes_with_1011(
-        self, ws_app, store, profile, monkeypatch
+        self, ws_app, store, profile, monkeypatch, caplog
     ):
         async with connect() as ws:
             await auth(ws)
@@ -708,7 +723,13 @@ class TestRedisFailures:
 
             await send(ws, "go_online")
 
-            assert await expect_close(ws) == 1011
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                await receive(ws)
+
+        assert exc_info.value.code == 1011
+        # What went wrong inside is for our log, not for the client.
+        assert exc_info.value.reason == "internal error"
+        assert "Redis is down" in caplog.text
 
     async def test_redis_error_during_cleanup_is_only_logged(
         self, ws_app, store, profile, clock, monkeypatch, caplog

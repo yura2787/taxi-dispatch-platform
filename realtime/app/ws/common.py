@@ -42,13 +42,23 @@ SHARED_ERROR_TEXT = {
 }
 
 
-class WsClose(Exception):
-    """Close the connection with this code."""
+# A longer detail is cut: it may quote the client, who chooses how much to send.
+_MAX_LOGGED_DETAIL = 200
 
-    def __init__(self, code: CloseCode, reason: str):
+
+class WsClose(Exception):
+    """Close the connection with this code.
+
+    `reason` goes to the client in the close frame: a short fixed text, as the frame
+    holds at most 123 bytes of it and must not hint what exactly was wrong with a token.
+    `detail` goes only to the log. Never put a token into either.
+    """
+
+    def __init__(self, code: CloseCode, reason: str, detail: str | None = None):
         super().__init__(reason)
         self.code = code
         self.reason = reason
+        self.detail = detail
 
 
 async def receive_raw(websocket: WebSocket) -> str | bytes:
@@ -67,7 +77,7 @@ async def receive_raw(websocket: WebSocket) -> str | bytes:
     # limit when the app runs without it (tests, another server).
     size = len(raw.encode()) if isinstance(raw, str) else len(raw)
     if size > config.WS_MAX_MESSAGE_BYTES:
-        raise WsClose(CloseCode.MESSAGE_TOO_BIG, f"message of {size} bytes")
+        raise WsClose(CloseCode.MESSAGE_TOO_BIG, "message too big", f"{size} bytes")
     return raw
 
 
@@ -95,13 +105,14 @@ async def authenticate(
     try:
         message = parse(raw)
     except InvalidMessage as exc:
-        raise WsClose(CloseCode.INVALID_TOKEN, f"invalid auth message: {exc.message}") from None
+        # exc.message names the fields the client sent, so it is only for the log.
+        raise WsClose(CloseCode.INVALID_TOKEN, "invalid auth message", exc.message) from None
     if not isinstance(message, AuthMessage):
         raise WsClose(CloseCode.INVALID_TOKEN, "the first message must be auth")
     try:
         principal = get_authenticator().authenticate(message.data.token)
     except AuthError as exc:
-        raise WsClose(CloseCode.INVALID_TOKEN, str(exc)) from None
+        raise WsClose(CloseCode.INVALID_TOKEN, "invalid token", str(exc)) from None
     if principal.role is not role:
         raise WsClose(
             CloseCode.FORBIDDEN, f"role {principal.role} may not connect as {_ROLE_PHRASE[role]}"
@@ -113,6 +124,7 @@ async def close_socket(
     websocket: WebSocket,
     code: CloseCode,
     reason: str,
+    detail: str | None = None,
     *,
     role: str,
     endpoint: str,
@@ -120,12 +132,18 @@ async def close_socket(
 ) -> None:
     """Count and log the close, then send the close frame if anyone can still get it.
 
+    `reason` goes to the client and the log, `detail` only to the log (see WsClose).
     `role` labels the metric ("unknown" before auth); `endpoint` and `who` only go
     into the log line, e.g. "driver" and "driver 42".
     """
     WS_CLOSES.labels(role, int(code)).inc()
     log = logger.warning if code in _WARN_ON_CLOSE else logger.info
-    log("Closing %s WebSocket with %d (%s): %s", endpoint, code, who, reason)
+    if detail is None:
+        log("Closing %s WebSocket with %d (%s): %s", endpoint, code, who, reason)
+    else:
+        # %r: a line break in what the client sent must not forge a log line.
+        quoted = detail[:_MAX_LOGGED_DETAIL]
+        log("Closing %s WebSocket with %d (%s): %s: %r", endpoint, code, who, reason, quoted)
     if (
         websocket.application_state is WebSocketState.CONNECTED
         and websocket.client_state is WebSocketState.CONNECTED

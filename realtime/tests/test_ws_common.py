@@ -94,10 +94,88 @@ class TestAuthenticate:
             await authenticate_admin(frame("go_online"))
 
         assert exc_info.value.code is CloseCode.INVALID_TOKEN
-        assert exc_info.value.reason == "invalid auth message: unknown message type"
+        assert exc_info.value.reason == "invalid auth message"
+        assert exc_info.value.detail == "unknown message type"
+
+    async def test_field_name_chosen_by_the_client_stays_out_of_the_reason(
+        self, authenticate_admin
+    ):
+        # A close frame holds 123 bytes of reason: a longer one breaks the close itself.
+        name = "x" * 200
+
+        with pytest.raises(WsClose) as exc_info:
+            await authenticate_admin(frame("auth", token="dev:admin:7", **{name: 1}))
+
+        assert exc_info.value.code is CloseCode.INVALID_TOKEN
+        assert exc_info.value.reason == "invalid auth message"
+        assert name in exc_info.value.detail
+
+    async def test_refused_token_gets_a_generic_reason_and_is_not_in_the_detail(
+        self, authenticate_admin
+    ):
+        with pytest.raises(WsClose) as exc_info:
+            await authenticate_admin(frame("auth", token="dev:root:secret"))
+
+        assert exc_info.value.code is CloseCode.INVALID_TOKEN
+        assert exc_info.value.reason == "invalid token"
+        assert exc_info.value.detail == "malformed dev token"
+
+    async def test_too_big_message_gets_a_generic_reason(self, authenticate_admin):
+        size = config.WS_MAX_MESSAGE_BYTES + 1
+
+        with pytest.raises(WsClose) as exc_info:
+            await authenticate_admin("x" * size)
+
+        assert exc_info.value.code is CloseCode.MESSAGE_TOO_BIG
+        assert exc_info.value.reason == "message too big"
+        assert exc_info.value.detail == f"{size} bytes"
 
 
 class TestCloseSocket:
+    async def test_detail_is_logged_but_not_sent_to_the_client(self, caplog):
+        websocket = FakeWebSocket()
+
+        await close_socket(
+            websocket,
+            CloseCode.INVALID_TOKEN,
+            "invalid token",
+            "malformed dev token",
+            role="unknown",
+            endpoint="driver",
+            who="driver ?",
+        )
+
+        assert websocket.closed_with == (4401, "invalid token")
+        assert "(driver ?): invalid token: 'malformed dev token'" in caplog.text
+
+    async def test_line_break_in_the_detail_does_not_start_a_new_log_line(self, caplog):
+        await close_socket(
+            FakeWebSocket(),
+            CloseCode.INVALID_TOKEN,
+            "invalid auth message",
+            "data.x\nERROR app.ws: forged",
+            role="unknown",
+            endpoint="driver",
+            who="driver ?",
+        )
+
+        (record,) = caplog.records
+        assert "\n" not in record.getMessage()
+
+    async def test_long_detail_is_cut_in_the_log(self, caplog):
+        await close_socket(
+            FakeWebSocket(),
+            CloseCode.INVALID_TOKEN,
+            "invalid auth message",
+            "x" * 5000,
+            role="unknown",
+            endpoint="driver",
+            who="driver ?",
+        )
+
+        (record,) = caplog.records
+        assert record.getMessage().endswith("'" + "x" * 200 + "'")
+
     async def test_log_names_the_endpoint_and_the_user(self, caplog):
         caplog.set_level(logging.INFO)
         websocket = FakeWebSocket()

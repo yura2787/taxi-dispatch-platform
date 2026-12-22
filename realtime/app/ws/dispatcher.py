@@ -73,7 +73,7 @@ class DispatcherSession:
             slot = await self._handshake()
             await self._serve(slot)
         except WsClose as close:
-            await self._close(close.code, close.reason)
+            await self._close(close.code, close.reason, close.detail)
         except WebSocketDisconnect:
             pass  # the page was closed (also mid-send); nothing to tell it
         except Exception:
@@ -197,7 +197,7 @@ class DispatcherSession:
     async def _error(self, code: ErrorCode) -> None:
         await self._send_text(ErrorMessage.build(code, SHARED_ERROR_TEXT[code]).model_dump_json())
 
-    async def _close(self, code: CloseCode, reason: str) -> None:
+    async def _close(self, code: CloseCode, reason: str, detail: str | None = None) -> None:
         # A socket that took no snapshot may not take the close frame either: the
         # session ends after DISPATCHER_CLOSE_TIMEOUT_S anyway (the close is already
         # counted and logged by then), and the server drops the connection.
@@ -207,6 +207,7 @@ class DispatcherSession:
                     self._websocket,
                     code,
                     reason,
+                    detail,
                     role=self._role,
                     endpoint="dispatcher",
                     who=f"admin {self._user_id or '?'}",
