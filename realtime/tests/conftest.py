@@ -1,14 +1,16 @@
 """
 Service-wide test fixtures.
 
-Only universal fixtures live here: an HTTP client for the app, a real Redis and
-a controllable clock.
+Only universal fixtures live here: an HTTP client for the app, a real Redis, a
+controllable clock and a config read again from the environment.
 Domain fixtures (drivers, offers, ...) belong in the test module that needs them,
 or in a ``conftest.py`` of a test subpackage once there is one.
 
 A local fixture with the same name shadows the one defined here, so a test that
 needs a differently configured object just overrides it locally.
 """
+
+import importlib
 
 import httpx
 import pytest
@@ -41,6 +43,14 @@ class FakeClock(Clock):
 @pytest.fixture
 def clock() -> FakeClock:
     return FakeClock()
+
+
+@pytest.fixture
+def reload_config(monkeypatch):
+    """Re-imports config after the test changed the environment, then restores it."""
+    yield lambda: importlib.reload(config)
+    monkeypatch.undo()
+    importlib.reload(config)
 
 
 @pytest.fixture

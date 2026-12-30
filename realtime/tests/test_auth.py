@@ -1,7 +1,5 @@
 """Authentication of WebSocket clients: dev token parsing and the DEV_AUTH guard."""
 
-import importlib
-
 import pytest
 
 from app import config
@@ -18,14 +16,6 @@ from app.auth import (
 @pytest.fixture
 def dev_auth(monkeypatch):
     monkeypatch.setattr(config, "DEV_AUTH", True)
-
-
-@pytest.fixture
-def reload_config(monkeypatch):
-    """Re-imports config after the test changed the environment, then restores it."""
-    yield lambda: importlib.reload(config)
-    monkeypatch.undo()
-    importlib.reload(config)
 
 
 class TestDevAuthenticator:

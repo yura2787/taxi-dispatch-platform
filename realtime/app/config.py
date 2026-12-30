@@ -20,6 +20,13 @@ REDIS_SOCKET_TIMEOUT_S = 2.0
 # Exactly "1": any other value, a typo included, leaves them off.
 DEV_AUTH = os.environ.get("DEV_AUTH") == "1"
 
+# PEM files with the public keys of Django's access tokens, separated by commas: one,
+# or two while keys are being rotated. Only the paths: the files are read by the gateway
+# at startup (app/keys.py), as the dispatcher process shares this config but has no keys.
+JWT_PUBLIC_KEY_PATHS = tuple(
+    path.strip() for path in os.environ.get("JWT_PUBLIC_KEY_PATHS", "").split(",") if path.strip()
+)
+
 # --- OSRM (routes along Chernivtsi streets) ---
 OSRM_URL = os.environ.get("OSRM_URL", "http://osrm:5000")
 
