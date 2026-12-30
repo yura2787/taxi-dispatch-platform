@@ -1,5 +1,5 @@
 """Shared WebSocket steps (app/ws/common.py) in the branches the driver endpoint does
-not reach: another required role, another endpoint's parser, the log of a close.
+not reach: other allowed roles, another endpoint's parser, the log of a close.
 
 The driver endpoint tests (test_ws_driver.py) cover the rest end to end. Here the
 socket is a fake that hands out prepared frames, so no app and no Redis are needed.
@@ -59,13 +59,26 @@ def parse_auth_or_ping(raw: str | bytes) -> BaseModel:
 
 
 @pytest.fixture
-def authenticate_admin(clock):
+def authenticate_as(clock):
+    """Run the handshake of an endpoint open to `roles` over the given frames."""
+
+    async def run(roles: set[Role], *frames: str) -> Principal:
+        return await authenticate(
+            FakeWebSocket(*frames),
+            TokenBucket(clock),
+            roles=frozenset(roles),
+            parse=parse_auth_or_ping,
+        )
+
+    return run
+
+
+@pytest.fixture
+def authenticate_admin(authenticate_as):
     """Run the handshake of an admin-only endpoint over the given frames."""
 
     async def run(*frames: str) -> Principal:
-        return await authenticate(
-            FakeWebSocket(*frames), TokenBucket(clock), role=Role.ADMIN, parse=parse_auth_or_ping
-        )
+        return await authenticate_as({Role.ADMIN}, *frames)
 
     return run
 
@@ -82,7 +95,24 @@ class TestAuthenticate:
             await authenticate_admin(frame("auth", token=token))
 
         assert exc_info.value.code is CloseCode.FORBIDDEN
-        assert exc_info.value.reason.endswith("may not connect as an admin")
+
+    @pytest.mark.parametrize("role", [Role.DRIVER, Role.ADMIN])
+    async def test_every_allowed_role_is_accepted_as_itself(self, authenticate_as, role):
+        principal = await authenticate_as(
+            {Role.DRIVER, Role.ADMIN}, frame("auth", token=f"dev:{role}:7")
+        )
+
+        assert principal == Principal(user_id=7, role=role)
+
+    @pytest.mark.parametrize("roles", [{Role.ADMIN}, {Role.DRIVER, Role.ADMIN}])
+    async def test_forbidden_reason_does_not_depend_on_the_allowed_roles(
+        self, authenticate_as, roles
+    ):
+        with pytest.raises(WsClose) as exc_info:
+            await authenticate_as(roles, frame("auth", token="dev:passenger:7"))
+
+        assert exc_info.value.code is CloseCode.FORBIDDEN
+        assert exc_info.value.reason == "role passenger may not connect here"
 
     async def test_valid_message_that_is_not_auth_closes_with_4401(self, authenticate_admin):
         with pytest.raises(WsClose) as exc_info:

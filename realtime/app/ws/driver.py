@@ -55,6 +55,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+_ALLOWED_ROLES = frozenset({Role.DRIVER})
+
 _REJECTIONS = {
     Verdict.OUT_OF_ORDER: (LocationResult.REJECTED_OUT_OF_ORDER, ErrorCode.LOCATION_OUT_OF_ORDER),
     Verdict.STALE: (LocationResult.REJECTED_STALE, ErrorCode.LOCATION_STALE),
@@ -122,7 +124,7 @@ class DriverSession:
 
     async def _handshake(self) -> None:
         principal = await authenticate(
-            self._websocket, self._rate, role=Role.DRIVER, parse=parse_message
+            self._websocket, self._rate, roles=_ALLOWED_ROLES, parse=parse_message
         )
 
         driver_id = principal.user_id

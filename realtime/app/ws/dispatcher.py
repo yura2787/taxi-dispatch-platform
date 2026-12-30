@@ -46,6 +46,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+_ALLOWED_ROLES = frozenset({Role.ADMIN})
+
 
 @router.websocket("/rt/ws/dispatcher")
 async def dispatcher_websocket(websocket: WebSocket) -> None:
@@ -89,7 +91,7 @@ class DispatcherSession:
 
     async def _handshake(self) -> SnapshotSlot:
         principal = await authenticate(
-            self._websocket, self._rate, role=Role.ADMIN, parse=parse_dispatcher_message
+            self._websocket, self._rate, roles=_ALLOWED_ROLES, parse=parse_dispatcher_message
         )
         self._user_id = principal.user_id
         self._role = Role.ADMIN

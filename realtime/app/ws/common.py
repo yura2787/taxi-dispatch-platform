@@ -31,10 +31,6 @@ _WARN_ON_CLOSE = {
     CloseCode.TRY_AGAIN_LATER,
 }
 
-# For the 4403 reason; a new role without a phrase fails loudly instead of reading wrong.
-_ROLE_PHRASE = {Role.DRIVER: "a driver", Role.PASSENGER: "a passenger", Role.ADMIN: "an admin"}
-
-
 # Errors every endpoint can send, with the same text everywhere.
 SHARED_ERROR_TEXT = {
     ErrorCode.ALREADY_AUTHENTICATED: "this connection is already authenticated",
@@ -85,10 +81,10 @@ async def authenticate(
     websocket: WebSocket,
     rate: TokenBucket,
     *,
-    role: Role,
+    roles: frozenset[Role],
     parse: Callable[[str | bytes], object],
 ) -> Principal:
-    """Wait for the auth message and return who sent it, if they have `role`.
+    """Wait for the auth message and return who sent it, if theirs is one of `roles`.
 
     `parse` is the endpoint's own message parser: a first message that is valid
     there but not auth gets its own reason. Raises WsClose with 4408 (nothing in
@@ -113,10 +109,8 @@ async def authenticate(
         principal = get_authenticator().authenticate(message.data.token)
     except AuthError as exc:
         raise WsClose(CloseCode.INVALID_TOKEN, "invalid token", str(exc)) from None
-    if principal.role is not role:
-        raise WsClose(
-            CloseCode.FORBIDDEN, f"role {principal.role} may not connect as {_ROLE_PHRASE[role]}"
-        )
+    if principal.role not in roles:
+        raise WsClose(CloseCode.FORBIDDEN, f"role {principal.role} may not connect here")
     return principal
 
 

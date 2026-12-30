@@ -248,9 +248,11 @@ class TestHandshake:
 
             assert await expect_close(ws) == 4401
 
-    async def test_passenger_closes_with_4403(self, ws_app, profile):
+    @pytest.mark.parametrize("role", ["passenger", "admin"])
+    async def test_other_roles_close_with_4403(self, ws_app, profile, role):
+        # The id of a driver who may work: only the role is wrong.
         async with connect() as ws:
-            await send(ws, "auth", token="dev:passenger:1")
+            await send(ws, "auth", token=f"dev:{role}:{DRIVER}")
 
             assert await expect_close(ws) == 4403
 
