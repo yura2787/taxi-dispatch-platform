@@ -42,7 +42,7 @@ def test_snapshot_loop_may_finish_a_tick_waiting_on_redis_before_it_is_cancelled
 
 
 def test_a_page_may_miss_one_snapshot_before_it_is_closed_as_too_slow():
-    assert config.DISPATCHER_SEND_TIMEOUT_S >= 2 * config.DISPATCHER_SNAPSHOT_INTERVAL_S
+    assert config.WS_SEND_TIMEOUT_S >= 2 * config.DISPATCHER_SNAPSHOT_INTERVAL_S
 
 
 class TestJwtPublicKeyPaths:

@@ -81,6 +81,17 @@ WS_IDLE_TIMEOUT_S = 45
 # ~112 KB, not ~16 KB.
 WS_MAX_MESSAGE_BYTES = 8192
 
+# A client that does not take a message sent with ws.common.send_text within this time
+# is closed as too slow (1013) and reconnects with backoff. The largest message is a
+# snapshot for a map page: on a link too slow for ~100 KB in 5 s the page would only fall
+# further behind. At least two snapshot intervals, so one slow moment is forgiven.
+WS_SEND_TIMEOUT_S = 5
+
+# Closing such a connection gets this long: a socket that takes no data will not take
+# the close frame either (the client then sees a drop, not 1013), and the session must
+# end anyway.
+WS_CLOSE_TIMEOUT_S = 1
+
 # Token bucket per connection, for every message: a phone needs ~0.5/s (a point every
 # 2-3 s plus pings), so 2/s with bursts of 10 never touches a sane client.
 WS_MSG_RATE_PER_S = 2
@@ -163,15 +174,6 @@ SNAPSHOT_READ_BATCH = 100
 # A full snapshot of the city goes to every map page this often (spec 12.7): smooth
 # enough for cars that move a few metres a second, and the page interpolates between.
 DISPATCHER_SNAPSHOT_INTERVAL_S = 2
-
-# A page that does not take a snapshot (or any message) within this time is closed
-# with 1013 and reconnects with backoff: on a link too slow for ~100 KB in 5 s it would
-# only fall further behind. At least two intervals, so one slow moment is forgiven.
-DISPATCHER_SEND_TIMEOUT_S = 5
-
-# Closing such a page gets this long: a socket that takes no data will not take the
-# close frame either, and the session must end anyway.
-DISPATCHER_CLOSE_TIMEOUT_S = 1
 
 # On shutdown, the snapshot loop gets this long to finish its tick, then it is
 # cancelled: enough for a Redis read that hits REDIS_SOCKET_TIMEOUT_S once; a tick

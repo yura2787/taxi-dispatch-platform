@@ -1,5 +1,6 @@
 """What every WebSocket endpoint does the same way: read a frame within the size
-limit, authenticate the first message, renew the token, close with a code.
+limit, send within the time limit, authenticate the first message, renew the token,
+close with a code.
 
 Free functions, not a base session class: each endpoint keeps its own life cycle
 (the driver one has Lua scripts, a location filter and takeovers with 4409) and
@@ -78,6 +79,21 @@ async def receive_raw(websocket: WebSocket) -> str | bytes:
     if size > config.WS_MAX_MESSAGE_BYTES:
         raise WsClose(CloseCode.MESSAGE_TOO_BIG, "message too big", f"{size} bytes")
     return raw
+
+
+async def send_text(websocket: WebSocket, text: str, *, too_slow: str) -> None:
+    """Send, or raise WsClose(1013) if the client does not take it in WS_SEND_TIMEOUT_S.
+
+    A client that stops reading would otherwise hold the session in this send for as
+    long as its TCP connection lives. `too_slow` is the reason it is closed with.
+    """
+    try:
+        async with asyncio.timeout(config.WS_SEND_TIMEOUT_S) as limit:
+            await websocket.send_text(text)
+    except TimeoutError:
+        if not limit.expired():
+            raise  # a TimeoutError from below, not this limit: a bug to see
+        raise WsClose(CloseCode.TRY_AGAIN_LATER, too_slow) from None
 
 
 async def authenticate(

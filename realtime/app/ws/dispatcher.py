@@ -10,7 +10,7 @@ Life of a connection:
    first dispatcher_snapshot comes at once, from the broadcaster;
 3. send every snapshot the slot hands out and answer ping, until the client leaves,
    goes idle (4000), floods (1008), sends a too big message (1009), does not take what
-   is sent within DISPATCHER_SEND_TIMEOUT_S (1013) or its token expires (4410);
+   is sent within WS_SEND_TIMEOUT_S (1013) or its token expires (4410);
    an auth message with a fresh token puts the expiry off;
 4. on the way out, unsubscribe.
 
@@ -51,6 +51,7 @@ from app.ws.common import (
     close_socket,
     receive_raw,
     renewed_principal,
+    send_text,
     token_deadline,
 )
 from app.ws.limits import RateVerdict, TokenBucket
@@ -231,25 +232,20 @@ class DispatcherSession:
         Every send of the session goes through here: a page that takes no snapshot
         takes no pong either.
         """
-        try:
-            async with asyncio.timeout(config.DISPATCHER_SEND_TIMEOUT_S) as limit:
-                await self._websocket.send_text(text)
-        except TimeoutError:
-            if not limit.expired():
-                raise  # a TimeoutError from below, not this limit: a bug to see
-            raise WsClose(
-                CloseCode.TRY_AGAIN_LATER, "the page does not keep up with the snapshots"
-            ) from None
+        await send_text(
+            self._websocket, text, too_slow="the page does not keep up with the snapshots"
+        )
 
     async def _error(self, code: ErrorCode) -> None:
         await self._send_text(ErrorMessage.build(code, SHARED_ERROR_TEXT[code]).model_dump_json())
 
     async def _close(self, code: CloseCode, reason: str, detail: str | None = None) -> None:
         # A socket that took no snapshot may not take the close frame either: the
-        # session ends after DISPATCHER_CLOSE_TIMEOUT_S anyway (the close is already
-        # counted and logged by then), and the server drops the connection.
+        # session ends after WS_CLOSE_TIMEOUT_S anyway (the close is already counted and
+        # logged by then). The TCP connection may outlive it: the server closes it only
+        # once the client has taken what is still in the write buffer, or is gone.
         try:
-            async with asyncio.timeout(config.DISPATCHER_CLOSE_TIMEOUT_S) as limit:
+            async with asyncio.timeout(config.WS_CLOSE_TIMEOUT_S) as limit:
                 await close_socket(
                     self._websocket,
                     code,

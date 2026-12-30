@@ -885,8 +885,8 @@ class TestSessionEnds:
 
 @pytest.fixture
 def short_send_timeouts(monkeypatch):
-    monkeypatch.setattr(config, "DISPATCHER_SEND_TIMEOUT_S", SHORT_TIMEOUT_S)
-    monkeypatch.setattr(config, "DISPATCHER_CLOSE_TIMEOUT_S", SHORT_TIMEOUT_S)
+    monkeypatch.setattr(config, "WS_SEND_TIMEOUT_S", SHORT_TIMEOUT_S)
+    monkeypatch.setattr(config, "WS_CLOSE_TIMEOUT_S", SHORT_TIMEOUT_S)
 
 
 @pytest.mark.usefixtures("lets_go_of_everything")
