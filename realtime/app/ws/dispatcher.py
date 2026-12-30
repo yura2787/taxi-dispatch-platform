@@ -1,10 +1,11 @@
 """WebSocket endpoint of the dispatcher map: /rt/ws/dispatcher.
 
-Not the dispatcher process (app.dispatcher): this is the map page of an admin.
+Not the dispatcher process (app.dispatcher): this is the map page of a dispatcher
+or an admin.
 
 Life of a connection:
 1. accept, then wait WS_AUTH_TIMEOUT_S for {"type": "auth"} (4408 / 4401 / 4403 for a
-   role other than admin);
+   role other than dispatcher and admin);
 2. subscribe to the snapshot broadcaster (1013 above DISPATCHER_MAX_CONNECTIONS); the
    first dispatcher_snapshot comes at once, from the broadcaster;
 3. send every snapshot the slot hands out and answer ping, until the client leaves,
@@ -15,7 +16,7 @@ Life of a connection:
 A slow page never slows the others: the broadcaster only fills its slot (the latest
 snapshot wins), and only this session's task sends on its socket.
 
-Several tabs of one admin are fine: there is no takeover (4409) here. The page changes
+Several tabs of one user are fine: there is no takeover (4409) here. The page changes
 nothing in Redis; it only watches.
 """
 
@@ -46,7 +47,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-_ALLOWED_ROLES = frozenset({Role.ADMIN})
+_ALLOWED_ROLES = frozenset({Role.DISPATCHER, Role.ADMIN})
 
 
 @router.websocket("/rt/ws/dispatcher")
@@ -69,6 +70,11 @@ class DispatcherSession:
         self._counted = False
         self._slot: SnapshotSlot | None = None
 
+    @property
+    def _who(self) -> str:
+        """The user for the log, e.g. "dispatcher 7"; "unknown ?" before auth."""
+        return f"{self._role} {self._user_id or '?'}"
+
     async def run(self) -> None:
         await self._websocket.accept()
         try:
@@ -80,7 +86,7 @@ class DispatcherSession:
             pass  # the page was closed (also mid-send); nothing to tell it
         except Exception:
             # A bug, not a client: counted and logged like any close, never silent.
-            logger.exception("Dispatcher map session of admin %s failed", self._user_id or "?")
+            logger.exception("Dispatcher map session of %s failed", self._who)
             await self._close(CloseCode.INTERNAL_ERROR, "internal error")
         finally:
             self._cleanup()
@@ -94,12 +100,12 @@ class DispatcherSession:
             self._websocket, self._rate, roles=_ALLOWED_ROLES, parse=parse_dispatcher_message
         )
         self._user_id = principal.user_id
-        self._role = Role.ADMIN
+        self._role = principal.role
         WS_CONNECTIONS.labels(self._role).inc()
         # Own flag: there is no driver Connection here to tell a finished handshake.
         self._counted = True
         # Logged here, so every "closed" below has its "opened", a refusal included.
-        logger.info("Admin %d opened the dispatcher map", self._user_id)
+        logger.info("Dispatcher map opened by %s", self._who)
         try:
             self._slot = self._broadcaster.subscribe()
         except TooManySubscribers:
@@ -212,16 +218,16 @@ class DispatcherSession:
                     detail,
                     role=self._role,
                     endpoint="dispatcher",
-                    who=f"admin {self._user_id or '?'}",
+                    who=self._who,
                 )
         except TimeoutError:
             if not limit.expired():
                 raise
-            logger.warning("Admin %s did not take the close frame in time", self._user_id or "?")
+            logger.warning("The page of %s did not take the close frame in time", self._who)
 
     def _cleanup(self) -> None:
         if self._slot is not None:
             self._broadcaster.unsubscribe(self._slot)
         if self._counted:
             WS_CONNECTIONS.labels(self._role).dec()
-            logger.info("Admin %d closed the dispatcher map", self._user_id)
+            logger.info("Dispatcher map closed by %s", self._who)

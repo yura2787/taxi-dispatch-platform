@@ -1,6 +1,6 @@
 """WebSocket messages of the dispatcher map endpoint (/rt/ws/dispatcher).
 
-The admin's page sends only auth and ping; everything else gets the same error codes
+The map page sends only auth and ping; everything else gets the same error codes
 as on the driver endpoint (parse_with). The server pushes a full dispatcher_snapshot
 every DISPATCHER_SNAPSHOT_INTERVAL_S, so a page that reconnects has the whole city at
 once, without deltas to replay.

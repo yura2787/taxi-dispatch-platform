@@ -1,6 +1,6 @@
 """Dispatcher map endpoint end to end, through httpx-ws and a real Redis: the
 handshake and its close codes, snapshots, several tabs and their limit, messages,
-limits, the idle timeout, metrics, and that a watching admin changes nothing.
+limits, the idle timeout, metrics, and that a watching page changes nothing.
 
 The app runs in-process; the lifespan does not run under the test transport, so the
 broadcaster sits in app.state without its loop and tests tick it themselves. A few
@@ -11,6 +11,7 @@ invariants must hold.
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
@@ -36,6 +37,7 @@ from tests.invariants import assert_driver_invariants
 from tests.redis_spy import READ_COMMANDS, spy_on
 
 TOKEN = "dev:admin:1"
+MAP_ROLES = ("dispatcher", "admin")
 # ~3 km north of the centre.
 NORTH = (48.3191, 25.9358)
 SHORT_TIMEOUT_S = 0.05
@@ -70,12 +72,12 @@ async def ws_app(redis, store, clock, broadcaster, monkeypatch) -> AsyncIterator
     }
     for name, value in dependencies.items():
         monkeypatch.setattr(app.state, name, value, raising=False)
-    connections = open_admin_connections()
+    connections = open_pages()
     tasks = asyncio.all_tasks()
     yield
     # Whatever closed the page (the client, any close code), it let go of everything.
     await until(lambda: broadcaster.subscribers == 0)
-    await until(lambda: open_admin_connections() == connections)
+    await until(lambda: open_pages() == connections)
     await until(lambda: not tasks_left_since(tasks))
     await assert_driver_invariants(redis)
 
@@ -90,11 +92,11 @@ def tasks_left_since(tasks: set[asyncio.Task]) -> list[asyncio.Task]:
 async def lets_go_of_everything(broadcaster) -> AsyncIterator[None]:
     """For sessions on stand-in sockets: at the end, nothing subscribed, counted or
     still running."""
-    connections = open_admin_connections()
+    connections = open_pages()
     tasks = asyncio.all_tasks()
     yield
     await until(lambda: broadcaster.subscribers == 0)
-    await until(lambda: open_admin_connections() == connections)
+    await until(lambda: open_pages() == connections)
     await until(lambda: not tasks_left_since(tasks))
 
 
@@ -136,9 +138,9 @@ async def until(condition: Callable[[], bool]) -> None:
             await asyncio.sleep(0)
 
 
-async def auth(ws, broadcaster: SnapshotBroadcaster, *, pages: int = 1) -> None:
+async def auth(ws, broadcaster: SnapshotBroadcaster, *, token: str = TOKEN, pages: int = 1) -> None:
     """Authenticate and wait until the page is subscribed (`pages` in total)."""
-    await send(ws, "auth", token=TOKEN)
+    await send(ws, "auth", token=token)
     await until(lambda: broadcaster.subscribers == pages)
 
 
@@ -173,8 +175,9 @@ def sample(name: str, **labels: str) -> float:
     return REGISTRY.get_sample_value(name, labels) or 0.0
 
 
-def open_admin_connections() -> float:
-    return sample("ws_connections", role="admin")
+def open_pages() -> float:
+    """Open map pages of everyone who may have one."""
+    return sum(sample("ws_connections", role=role) for role in MAP_ROLES)
 
 
 async def dump(redis) -> dict[bytes, bytes]:
@@ -191,7 +194,7 @@ def positions(snapshot: dict) -> dict[int, tuple[float, float]]:
 
 
 class TestSnapshots:
-    async def test_admin_sees_the_drivers_and_their_new_positions(
+    async def test_page_shows_the_drivers_and_their_new_positions(
         self, ws_app, redis, store, broadcaster
     ):
         await make_live_driver(redis, store, driver_id=1, place=CENTRE)
@@ -226,7 +229,7 @@ class TestSnapshots:
 
         await until(lambda: broadcaster.subscribers == 0)
 
-    async def test_watching_admin_changes_nothing_in_redis(
+    async def test_watching_page_changes_nothing_in_redis(
         self, ws_app, redis, store, broadcaster, monkeypatch
     ):
         await make_live_driver(redis, store, driver_id=1)
@@ -287,6 +290,17 @@ class TestHandshake:
         assert exc_info.value.reason == "invalid auth message"
         assert "invalid auth message: 'data.xxx" in caplog.text
 
+    @pytest.mark.parametrize("role", MAP_ROLES)
+    async def test_dispatchers_and_admins_get_the_map(self, ws_app, broadcaster, role, caplog):
+        caplog.set_level(logging.INFO, logger="app.ws.dispatcher")
+
+        async with connect() as ws:
+            await auth(ws, broadcaster, token=f"dev:{role}:7")
+            await tick_and_receive(ws, broadcaster)
+
+        assert f"Dispatcher map opened by {role} 7" in caplog.text
+        assert f"Dispatcher map closed by {role} 7" in caplog.text
+
     @pytest.mark.parametrize("token", ["dev:driver:1", "dev:passenger:1"])
     async def test_other_roles_close_with_4403(self, ws_app, token):
         async with connect() as ws:
@@ -322,7 +336,7 @@ class TestTabs:
     # Each tab gets its own task, as in a browser: a transport cannot be left from a
     # task other than the one that opened it.
 
-    async def test_two_tabs_of_one_admin_both_get_snapshots(self, ws_app, broadcaster):
+    async def test_two_tabs_of_one_user_both_get_snapshots(self, ws_app, broadcaster):
         first_open = asyncio.Event()
 
         async def first_tab() -> dict:
@@ -347,6 +361,7 @@ class TestTabs:
         assert snapshot["type"] == "dispatcher_snapshot"
 
     async def test_tab_above_the_limit_closes_with_1013(self, ws_app, broadcaster, monkeypatch):
+        # One limit for both roles: an admin's open tab leaves no room for a dispatcher's.
         monkeypatch.setattr(config, "DISPATCHER_MAX_CONNECTIONS", 1)
         first_open, second_closed = asyncio.Event(), asyncio.Event()
 
@@ -362,7 +377,7 @@ class TestTabs:
 
         try:
             async with connect() as second:
-                await send(second, "auth", token=TOKEN)
+                await send(second, "auth", token="dev:dispatcher:7")
 
                 assert await expect_close(second) == 1013
         finally:
@@ -500,15 +515,19 @@ class TestLimits:
 
 
 class TestMetrics:
-    async def test_open_pages_are_counted_after_auth(self, ws_app, broadcaster):
-        before = open_admin_connections()
+    @pytest.mark.parametrize("role", MAP_ROLES)
+    async def test_open_pages_are_counted_after_auth_by_role(self, ws_app, broadcaster, role):
+        before = sample("ws_connections", role=role)
+        all_before = open_pages()
 
         async with connect() as ws:
-            await auth(ws, broadcaster)
-            during = open_admin_connections()
+            await auth(ws, broadcaster, token=f"dev:{role}:7")
+            during = sample("ws_connections", role=role)
+            all_during = open_pages()
 
         assert during == before + 1
-        await until(lambda: open_admin_connections() == before)
+        assert all_during == all_before + 1  # and not under the other role too
+        await until(lambda: sample("ws_connections", role=role) == before)
 
     async def test_close_before_auth_is_counted_with_unknown_role(self, ws_app, monkeypatch):
         monkeypatch.setattr(config, "WS_AUTH_TIMEOUT_S", SHORT_TIMEOUT_S)
@@ -519,20 +538,22 @@ class TestMetrics:
 
         assert sample("ws_closes_total", role="unknown", code="4408") == before + 1
 
-    async def test_close_after_auth_is_counted_with_the_admin_role(
-        self, ws_app, broadcaster, monkeypatch
+    @pytest.mark.parametrize("role", MAP_ROLES)
+    async def test_close_after_auth_is_counted_and_logged_with_the_role(
+        self, ws_app, broadcaster, monkeypatch, caplog, role
     ):
         monkeypatch.setattr(config, "DISPATCHER_MAX_CONNECTIONS", 0)
-        before = sample("ws_closes_total", role="admin", code="1013")
-        connections = open_admin_connections()
+        before = sample("ws_closes_total", role=role, code="1013")
+        connections = open_pages()
 
         async with connect() as ws:
-            await send(ws, "auth", token=TOKEN)
+            await send(ws, "auth", token=f"dev:{role}:7")
             await expect_close(ws)
 
-        assert sample("ws_closes_total", role="admin", code="1013") == before + 1
+        assert sample("ws_closes_total", role=role, code="1013") == before + 1
+        assert f"Closing dispatcher WebSocket with 1013 ({role} 7)" in caplog.text
         # Counted after auth, so taken back on the way out too.
-        await until(lambda: open_admin_connections() == connections)
+        await until(lambda: open_pages() == connections)
 
 
 # ---------------------------------------------------------------------------
@@ -541,7 +562,7 @@ class TestMetrics:
 
 
 class SnapshotSocket:
-    """An admin page on a stand-in socket: authenticates, sends `frames`, then says
+    """A map page on a stand-in socket: authenticates, sends `frames`, then says
     nothing more. Sending raises `send_fails`, or waits forever if it is None (a link
     that takes nothing). The close frame raises `close_fails` if given, or waits
     forever if `close_hangs` (as on a real stuck link, where it queues behind the
@@ -609,13 +630,13 @@ async def run_until_the_first_snapshot_is_sent(socket, broadcaster, clock) -> No
 @pytest.mark.usefixtures("lets_go_of_everything")
 class TestSessionEnds:
     async def test_page_that_vanished_mid_send_is_cleaned_up(self, broadcaster, clock):
-        connections = open_admin_connections()
+        connections = open_pages()
         socket = SnapshotSocket(send_fails=StarletteWebSocketDisconnect(1006))
 
         await run_until_the_first_snapshot_is_sent(socket, broadcaster, clock)
 
         assert broadcaster.subscribers == 0
-        assert open_admin_connections() == connections
+        assert open_pages() == connections
         assert socket.closed_with is None  # nobody to send a close frame to
 
     async def test_unexpected_error_closes_with_1011_and_is_logged(
@@ -644,7 +665,7 @@ class TestSlowPages:
         self, broadcaster, clock, short_send_timeouts, caplog
     ):
         before = sample("ws_closes_total", role="admin", code="1013")
-        connections = open_admin_connections()
+        connections = open_pages()
         socket = SnapshotSocket()
 
         await run_until_the_first_snapshot_is_sent(socket, broadcaster, clock)
@@ -653,7 +674,7 @@ class TestSlowPages:
         assert sample("ws_closes_total", role="admin", code="1013") == before + 1
         assert "does not keep up" in caplog.text
         assert broadcaster.subscribers == 0
-        assert open_admin_connections() == connections
+        assert open_pages() == connections
 
     async def test_page_that_catches_up_sends_only_the_latest_snapshot(self, broadcaster, clock):
         gate = asyncio.Event()

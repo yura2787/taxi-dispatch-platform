@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 class Role(StrEnum):
     DRIVER = "driver"
     PASSENGER = "passenger"
+    DISPATCHER = "dispatcher"
     ADMIN = "admin"
 
 

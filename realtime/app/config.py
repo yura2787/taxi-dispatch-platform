@@ -127,7 +127,8 @@ REAPER_BATCH = 500
 DISPATCHER_METRICS_PORT = 8002
 
 # --- Dispatcher map ---
-# (The map page of admins, served by the gateway; not the dispatcher process above.)
+# (The map page of dispatchers and admins, served by the gateway; not the dispatcher
+# process above.)
 # Driver states read per pipeline round trip for a snapshot. Each reply is parsed in
 # one go on the event loop the drivers' points also need, so batches are small: 1000
 # drivers take 10 round trips of ~0.1 ms of Redis each, and no stretch of parsing
@@ -154,9 +155,10 @@ DISPATCHER_CLOSE_TIMEOUT_S = 1
 # stuck longer (several slow batches) is cut short, which is what the cancel is for.
 DISPATCHER_STOP_TIMEOUT_S = 5
 
-# Map pages (WebSocket connections of admins) per gateway process. A handful of
-# dispatchers with a few tabs each fit easily; more is a leak or abuse, and every page
-# costs a ~100 KB send per snapshot. Above it a new page is closed with 1013.
+# Map pages (WebSocket connections of dispatchers and admins together) per gateway
+# process. A handful of people with a few tabs each fit easily; more is a leak or abuse,
+# and every page costs a ~100 KB send per snapshot. Above it a new page is closed with
+# 1013.
 DISPATCHER_MAX_CONNECTIONS = 50
 
 # While snapshots keep failing (e.g. Redis is down), a WARNING at most this often:

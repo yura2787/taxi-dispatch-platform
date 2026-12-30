@@ -60,8 +60,8 @@ LOCATION_PROCESSING = Histogram(
 )
 
 # --- Dispatcher map ---
-# Snapshots for the map pages of admins, built by the gateway (not by the dispatcher
-# process, whose metrics live in dispatcher_metrics.py).
+# Snapshots for the map pages of dispatchers and admins, built by the gateway (not by the
+# dispatcher process, whose metrics live in dispatcher_metrics.py).
 
 DISPATCHER_SNAPSHOT_SKIPPED = Counter(
     "dispatcher_snapshot_skipped_total",

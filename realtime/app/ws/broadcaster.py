@@ -1,7 +1,7 @@
 """Snapshots of the city for the dispatcher map pages, inside the gateway process.
 
 Nothing to do with the dispatcher process (app.dispatcher, the reaper): "dispatcher"
-here is the person at the map, an admin.
+here is the person at the map, a dispatcher or an admin.
 
 Backpressure is "latest wins": every page has a SnapshotSlot that holds at most one
 snapshot. A new one replaces the one the page has not taken yet, so a slow page gets
