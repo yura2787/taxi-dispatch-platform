@@ -1,5 +1,5 @@
 """What every WebSocket endpoint does the same way: read a frame within the size
-limit, authenticate the first message, close with a code.
+limit, authenticate the first message, renew the token, close with a code.
 
 Free functions, not a base session class: each endpoint keeps its own life cycle
 (the driver one has Lua scripts, a location filter and takeovers with 4409) and
@@ -36,6 +36,7 @@ _WARN_ON_CLOSE = {
 # Errors every endpoint can send, with the same text everywhere.
 SHARED_ERROR_TEXT = {
     ErrorCode.ALREADY_AUTHENTICATED: "this connection is already authenticated",
+    ErrorCode.AUTH_FAILED: "the token was not accepted",
     ErrorCode.RATE_LIMITED: "too many messages; slow down",
 }
 
@@ -117,6 +118,43 @@ async def authenticate(
     if principal.role not in roles:
         raise WsClose(CloseCode.FORBIDDEN, f"role {principal.role} may not connect here")
     return principal
+
+
+class RenewalRefused(Exception):
+    """The token does not renew the connection, which goes on with its old expiry.
+
+    `code` is the error to answer with.
+    """
+
+    def __init__(self, code: ErrorCode):
+        super().__init__(code)
+        self.code = code
+
+
+def renewed_principal(current: Principal, token: str) -> Principal:
+    """Check the token sent on an open connection of `current`; returns the principal
+    with the new expiry, or raises RenewalRefused.
+
+    The token must belong to the same user in the same role: a renewal never changes
+    whose connection it is. Why it was refused goes only to the log.
+    """
+    if current.expires_at_ms is None:
+        # A dev token: there is nothing to renew.
+        raise RenewalRefused(ErrorCode.ALREADY_AUTHENTICATED)
+    try:
+        renewed = get_authenticator().authenticate(token)
+    except AuthError as exc:
+        why = str(exc)
+    else:
+        if (renewed.user_id, renewed.role) != (current.user_id, current.role):
+            why = "a token of another user or role"
+        elif renewed.expires_at_ms is None:
+            # A dev token would make the connection live forever.
+            why = "a token without an expiry"
+        else:
+            return renewed
+    logger.warning("Token renewal of %s %d refused: %s", current.role, current.user_id, why)
+    raise RenewalRefused(ErrorCode.AUTH_FAILED)
 
 
 def token_deadline(principal: Principal, clock: Clock) -> float:

@@ -66,15 +66,15 @@ def jwt_private_key() -> rsa.RSAPrivateKey:
 
 @pytest.fixture
 def token_lives(monkeypatch, clock):
-    """Call it to make every token that of user 1, expiring this many seconds from now.
+    """Call it to make every token that of one user, expiring this many seconds from now.
 
     A stand-in for JwtAuthenticator, which reads the real clock and not FakeClock; it
     has its own tests (test_auth.py).
     """
 
-    def set_lifetime(seconds: float, *, role: Role = Role.DRIVER) -> None:
+    def set_lifetime(seconds: float, *, user_id: int = 1, role: Role = Role.DRIVER) -> None:
         principal = Principal(
-            user_id=1, role=role, expires_at_ms=clock.now_ms() + round(seconds * 1000)
+            user_id=user_id, role=role, expires_at_ms=clock.now_ms() + round(seconds * 1000)
         )
 
         class ExpiringTokens:

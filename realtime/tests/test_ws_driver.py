@@ -1,6 +1,6 @@
 """Driver WebSocket endpoint end to end, through httpx-ws and a real Redis: handshake
 and its close codes, the takeover by a second connection, disconnects, every message
-type, limits, the token's expiry, Redis failures and metrics.
+type, limits, the token's expiry and renewal, Redis failures and metrics.
 
 The app runs in-process, in the test's event loop. Time that the checks depend on
 comes from FakeClock; only the WebSocket timeouts are real, shortened to 0.05 s.
@@ -8,6 +8,7 @@ After every test the driver invariants (tests/invariants.py) must hold.
 """
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -24,6 +25,8 @@ from app import config, redis_keys
 from app.main import app
 from app.schemas.ws import CloseCode
 from app.services.drivers import DriverStore
+from app.ws import driver
+from app.ws.common import receive_raw
 from app.ws.driver import DriverSession
 from app.ws.manager import Connection, ConnectionRegistry
 from tests.factories import make_driver_profile
@@ -814,6 +817,85 @@ class TestTokenExpiry:
             assert (await auth(ws))["status"] == "available"
             await send_location(ws, clock)
             await sync(ws)
+            assert await drivers_near(redis) == [DRIVER]
+
+
+class TestTokenRenewal:
+    async def test_renewed_connection_outlives_the_old_token(self, ws_app, profile, token_lives):
+        token_lives(ROOMY_LIFETIME_S)
+        async with connect() as ws:
+            await auth(ws)
+            token_lives(60)
+
+            await send(ws, "auth", token="fresh")
+
+            assert await receive(ws) == {"type": "auth_renewed", "data": {}}
+            await asyncio.sleep(ROOMY_LIFETIME_S)
+            await sync(ws)
+
+    async def test_renewed_connection_closes_when_the_new_token_expires(
+        self, ws_app, profile, token_lives
+    ):
+        token_lives(60)
+        async with connect() as ws:
+            await auth(ws)
+            token_lives(SHORT_TIMEOUT_S)
+
+            await send(ws, "auth", token="fresh")
+
+            assert (await receive(ws))["type"] == "auth_renewed"
+            assert await expect_close(ws) == 4410
+
+    async def test_refused_token_is_an_error_and_the_old_expiry_stays(
+        self, ws_app, profile, token_lives
+    ):
+        token_lives(ROOMY_LIFETIME_S)
+        async with connect() as ws:
+            await auth(ws)
+            token_lives(60, user_id=DRIVER + 1)
+
+            await send(ws, "auth", token="of another driver")
+
+            assert await receive(ws) == {
+                "type": "error",
+                "data": {"code": "auth_failed", "message": "the token was not accepted"},
+            }
+            await sync(ws)
+            assert await expect_close(ws) == 4410
+
+    async def test_renewal_that_arrives_together_with_the_deadline_is_in_time(
+        self, ws_app, profile, token_lives, monkeypatch
+    ):
+        async def receive_at_the_deadline(websocket):
+            raw = await receive_raw(websocket)
+            if '"auth"' in raw:
+                # Block the event loop: the message and the timeout are ready at once.
+                time.sleep(ROOMY_LIFETIME_S)
+            return raw
+
+        monkeypatch.setattr(driver, "receive_raw", receive_at_the_deadline)
+        token_lives(ROOMY_LIFETIME_S)
+        async with connect() as ws:
+            await auth(ws)
+            token_lives(60)
+
+            await send(ws, "auth", token="fresh")
+
+            assert (await receive(ws))["type"] == "auth_renewed"
+            await sync(ws)
+
+    async def test_renewal_changes_nothing_in_redis(
+        self, ws_app, redis, profile, clock, token_lives
+    ):
+        token_lives(60)
+        async with connect() as ws:
+            await online_driver(ws, clock)
+            state = await redis.hgetall(redis_keys.driver_state(DRIVER))
+
+            await send(ws, "auth", token="fresh")
+
+            assert (await receive(ws))["type"] == "auth_renewed"
+            assert await redis.hgetall(redis_keys.driver_state(DRIVER)) == state
             assert await drivers_near(redis) == [DRIVER]
 
 

@@ -7,7 +7,7 @@ Life of a connection:
    which tells an older connection of the same driver to close with 4409;
 3. send state_snapshot, then serve messages until the client leaves, goes idle
    (4000), floods (1008), sends a too big message (1009), is superseded (4409) or its
-   token expires (4410);
+   token expires (4410); an auth message with a fresh token puts the expiry off;
 4. on the way out, take the driver out of the GEO sets, if this connection still
    owns them (driver_disconnect).
 
@@ -25,7 +25,7 @@ from pydantic import BaseModel
 from redis.exceptions import RedisError
 
 from app import config
-from app.auth import Role
+from app.auth import Principal, Role
 from app.clock import Clock
 from app.metrics import (
     LOCATION_PROCESSING,
@@ -35,6 +35,7 @@ from app.metrics import (
 )
 from app.schemas.ws import (
     AuthMessage,
+    AuthRenewedMessage,
     CloseCode,
     ErrorCode,
     ErrorMessage,
@@ -52,10 +53,12 @@ from app.services.drivers import DriverProfile, DriverStore, LocationUpdate, Out
 from app.services.locations import Location, LocationFilter, Verdict
 from app.ws.common import (
     SHARED_ERROR_TEXT,
+    RenewalRefused,
     WsClose,
     authenticate,
     close_socket,
     receive_raw,
+    renewed_principal,
     token_deadline,
 )
 from app.ws.limits import RateVerdict, TokenBucket
@@ -108,6 +111,7 @@ class DriverSession:
         self._rate = TokenBucket(clock)
         self._role = "unknown"
         # Set by a successful handshake.
+        self._principal: Principal | None = None
         self._driver_id = 0
         self._profile: DriverProfile | None = None
         self._connection: Connection | None = None
@@ -137,7 +141,7 @@ class DriverSession:
         principal = await authenticate(
             self._websocket, self._rate, roles=_ALLOWED_ROLES, parse=parse_message
         )
-        self._token_deadline = token_deadline(principal, self._clock)
+        self._set_principal(principal)
 
         driver_id = principal.user_id
         profile = await self._store.get_profile(driver_id)
@@ -159,6 +163,10 @@ class DriverSession:
         self._locations = LocationFilter(self._clock, last=last)
         logger.info("Driver %d connected (%s)", driver_id, connection.conn_id)
         await self._send(StateSnapshotMessage.build(state, profile_tariff=profile.tariff))
+
+    def _set_principal(self, principal: Principal) -> None:
+        self._principal = principal
+        self._token_deadline = token_deadline(principal, self._clock)
 
     # ------------------------------------------------------------------
     # Messages
@@ -235,7 +243,17 @@ class DriverSession:
             case GoOfflineMessage():
                 await self._go_offline()
             case AuthMessage():
-                await self._error(ErrorCode.ALREADY_AUTHENTICATED)
+                await self._renew(message.data.token)
+
+    async def _renew(self, token: str) -> None:
+        """Only the expiry changes: the driver, conn_id and state in Redis stay."""
+        try:
+            principal = renewed_principal(self._principal, token)
+        except RenewalRefused as refused:
+            await self._error(refused.code)
+            return
+        self._set_principal(principal)
+        await self._send(AuthRenewedMessage())
 
     async def _go_online(self) -> None:
         outcome = await self._store.go_online(

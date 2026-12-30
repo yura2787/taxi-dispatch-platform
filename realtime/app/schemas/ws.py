@@ -89,6 +89,8 @@ class ErrorCode(StrEnum):
     INVALID_MESSAGE = "invalid_message"
     UNKNOWN_TYPE = "unknown_type"
     ALREADY_AUTHENTICATED = "already_authenticated"
+    # The token sent to renew an open connection was refused; the old expiry stays.
+    AUTH_FAILED = "auth_failed"
     NOT_ONLINE = "not_online"
     NOT_ELIGIBLE = "not_eligible"
     BUSY = "busy"
@@ -207,6 +209,13 @@ class StateSnapshotMessage(BaseModel):
 
 class PongMessage(BaseModel):
     type: Literal["pong"] = "pong"
+    data: EmptyData = EmptyData()
+
+
+class AuthRenewedMessage(BaseModel):
+    """The connection now lives as long as the token the client has just sent."""
+
+    type: Literal["auth_renewed"] = "auth_renewed"
     data: EmptyData = EmptyData()
 
 
