@@ -26,8 +26,8 @@ export function nextDelayMs(attempt, random = Math.random) {
 // Close codes the server ends a connection with on purpose. They mirror
 // CloseCode in realtime/app/schemas/ws.py; keep the two in sync.
 //
-// The auth message or its token was refused (missing, malformed, bad,
-// expired, or dev tokens are off on the server).
+// The auth message or its token was refused (missing, malformed, bad, or dev
+// tokens are off on the server). Not for an expired token: that is 4410.
 export const CLOSE_INVALID_TOKEN = 4401;
 // The token is valid, but its role may not use this endpoint.
 export const CLOSE_FORBIDDEN = 4403;
@@ -40,8 +40,9 @@ export const CLOSE_MESSAGE_TOO_BIG = 1009;
 // same client code would only be closed the same way again, in a loop. The
 // first two need a new token (stage 2: log in again); the last two are a bug
 // in this client. The other codes the dispatcher map can get (idle 4000, auth
-// timeout 4408, server error 1011, overloaded 1013, a dropped network 1006, a
-// server restart 1001) are worth a retry with backoff.
+// timeout 4408, expired token 4410, server error 1011, overloaded 1013, a
+// dropped network 1006, a server restart 1001) are worth a retry with backoff.
+// After 4410 the retry succeeds only with a fresh token.
 //
 // 4409 (a newer connection of the same user took over) is left out on
 // purpose: only the driver endpoint sends it, and whether the older tab gives
