@@ -62,8 +62,11 @@ services:
 
   realtime:
     build: ./realtime
-    # --ws-max-size: keep in sync with WS_MAX_MESSAGE_BYTES in realtime/app/config.py.
-    command: uvicorn app.main:app --reload --host 0.0.0.0 --port 8001 --ws-max-size 8192
+    # --ws-*: keep in sync with WS_MAX_MESSAGE_BYTES in realtime/app/config.py, which
+    # also explains why compression is off.
+    command: >-
+      uvicorn app.main:app --reload --host 0.0.0.0 --port 8001
+      --ws-max-size 8192 --ws-per-message-deflate false
     environment:
       REDIS_URL: redis://redis:6379/0
       OSRM_URL: http://osrm:5000

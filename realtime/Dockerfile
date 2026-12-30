@@ -18,5 +18,7 @@ RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen
 
 COPY . .
 
-# --ws-max-size: keep in sync with WS_MAX_MESSAGE_BYTES in app/config.py.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", "--ws-max-size", "8192"]
+# --ws-*: keep in sync with WS_MAX_MESSAGE_BYTES in app/config.py, which also explains
+# why compression is off.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", \
+     "--ws-max-size", "8192", "--ws-per-message-deflate", "false"]

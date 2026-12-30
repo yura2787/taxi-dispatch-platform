@@ -72,6 +72,13 @@ WS_IDLE_TIMEOUT_S = 45
 # with 300 emoji. A limit below that would lock such users out: clients do not
 # reconnect after 1009. Everything else is well under 1 KB. Keep in sync with
 # --ws-max-size in docker-compose.yml, docker-compose.loadtest.yml and the Dockerfile.
+#
+# The limit is per message, after decompression, and uvicorn queues every message of a
+# read before the app sees the first one. With permessage-deflate 32 bytes become 8192,
+# so clients that never authenticated could take gigabytes (measured: 200 connections
+# sending up to 256 KB each killed a 2 GB container). Hence --ws-per-message-deflate
+# false in the same three places. The price: a map snapshot of 1000 drivers goes out as
+# ~112 KB, not ~16 KB.
 WS_MAX_MESSAGE_BYTES = 8192
 
 # Token bucket per connection, for every message: a phone needs ~0.5/s (a point every
