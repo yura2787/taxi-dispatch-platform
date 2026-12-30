@@ -11,6 +11,7 @@ Life of a connection:
 3. send every snapshot the slot hands out and answer ping, until the client leaves,
    goes idle (4000), floods (1008), sends a too big message (1009), does not take what
    is sent within DISPATCHER_SEND_TIMEOUT_S (1013) or its token expires (4410);
+   an auth message with a fresh token puts the expiry off;
 4. on the way out, unsubscribe.
 
 A slow page never slows the others: the broadcaster only fills its slot (the latest
@@ -27,12 +28,13 @@ import math
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app import config
-from app.auth import Role
+from app.auth import Principal, Role
 from app.clock import Clock
 from app.metrics import WS_CONNECTIONS
 from app.schemas.dispatcher import parse_dispatcher_message
 from app.schemas.ws import (
     AuthMessage,
+    AuthRenewedMessage,
     CloseCode,
     ErrorCode,
     ErrorMessage,
@@ -43,10 +45,12 @@ from app.schemas.ws import (
 from app.ws.broadcaster import SnapshotBroadcaster, SnapshotSlot, TooManySubscribers
 from app.ws.common import (
     SHARED_ERROR_TEXT,
+    RenewalRefused,
     WsClose,
     authenticate,
     close_socket,
     receive_raw,
+    renewed_principal,
     token_deadline,
 )
 from app.ws.limits import RateVerdict, TokenBucket
@@ -75,6 +79,7 @@ class DispatcherSession:
         self._rate = TokenBucket(clock)
         self._role = "unknown"
         # Set by a successful handshake.
+        self._principal: Principal | None = None
         self._user_id = 0
         self._counted = False
         self._slot: SnapshotSlot | None = None
@@ -109,7 +114,7 @@ class DispatcherSession:
         principal = await authenticate(
             self._websocket, self._rate, roles=_ALLOWED_ROLES, parse=parse_dispatcher_message
         )
-        self._token_deadline = token_deadline(principal, self._clock)
+        self._set_principal(principal)
         self._user_id = principal.user_id
         self._role = principal.role
         WS_CONNECTIONS.labels(self._role).inc()
@@ -122,6 +127,10 @@ class DispatcherSession:
         except TooManySubscribers:
             raise WsClose(CloseCode.TRY_AGAIN_LATER, "too many dispatcher connections") from None
         return self._slot
+
+    def _set_principal(self, principal: Principal) -> None:
+        self._principal = principal
+        self._token_deadline = token_deadline(principal, self._clock)
 
     # ------------------------------------------------------------------
     # Serving
@@ -200,7 +209,17 @@ class DispatcherSession:
             case PingMessage():
                 await self._send_text(PongMessage().model_dump_json())
             case AuthMessage():
-                await self._error(ErrorCode.ALREADY_AUTHENTICATED)
+                await self._renew(message.data.token)
+
+    async def _renew(self, token: str) -> None:
+        """Only the expiry changes: the user, the subscription and the tasks stay."""
+        try:
+            principal = renewed_principal(self._principal, token)
+        except RenewalRefused as refused:
+            await self._error(refused.code)
+            return
+        self._set_principal(principal)
+        await self._send_text(AuthRenewedMessage().model_dump_json())
 
     # ------------------------------------------------------------------
     # I/O

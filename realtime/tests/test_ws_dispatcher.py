@@ -1,6 +1,7 @@
 """Dispatcher map endpoint end to end, through httpx-ws and a real Redis: the
 handshake and its close codes, snapshots, several tabs and their limit, messages,
-limits, the idle timeout, the token's expiry, metrics, and that a watching page changes nothing.
+limits, the idle timeout, the token's expiry and renewal, metrics, and that a watching
+page changes nothing.
 
 The app runs in-process; the lifespan does not run under the test transport, so the
 broadcaster sits in app.state without its loop and tests tick it themselves. A few
@@ -12,6 +13,7 @@ invariants must hold.
 import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
@@ -571,6 +573,92 @@ class TestTokenExpiry:
             await auth(ws, broadcaster)
 
             assert await expect_close(ws) == 4000
+
+
+class TestTokenRenewal:
+    async def test_renewed_page_keeps_getting_snapshots_past_the_old_expiry(
+        self, ws_app, broadcaster, token_lives, monkeypatch
+    ):
+        receives = subscriptions = 0
+        subscribe = broadcaster.subscribe
+
+        async def counted_receive(websocket):
+            nonlocal receives
+            receives += 1
+            return await receive_raw(websocket)
+
+        def counted_subscribe():
+            nonlocal subscriptions
+            subscriptions += 1
+            return subscribe()
+
+        monkeypatch.setattr(dispatcher, "receive_raw", counted_receive)
+        monkeypatch.setattr(broadcaster, "subscribe", counted_subscribe)
+        token_lives(ROOMY_LIFETIME_S, role=Role.DISPATCHER)
+        async with connect() as ws:
+            await auth(ws, broadcaster)
+            token_lives(60, role=Role.DISPATCHER)
+
+            await send(ws, "auth", token="fresh")
+
+            assert await receive(ws) == {"type": "auth_renewed", "data": {}}
+            await asyncio.sleep(ROOMY_LIFETIME_S)
+            await tick_and_receive(ws, broadcaster)
+            # The same subscription, and one receive per message: nothing was restarted.
+            assert subscriptions == 1
+            assert receives == 2
+
+    async def test_renewed_page_closes_when_the_new_token_expires(
+        self, ws_app, broadcaster, token_lives
+    ):
+        token_lives(60, role=Role.DISPATCHER)
+        async with connect() as ws:
+            await auth(ws, broadcaster)
+            token_lives(SHORT_TIMEOUT_S, role=Role.DISPATCHER)
+
+            await send(ws, "auth", token="fresh")
+
+            assert (await receive(ws))["type"] == "auth_renewed"
+            assert await expect_close(ws) == 4410
+
+    async def test_refused_token_is_an_error_and_the_old_expiry_stays(
+        self, ws_app, broadcaster, token_lives
+    ):
+        token_lives(ROOMY_LIFETIME_S, role=Role.DISPATCHER)
+        async with connect() as ws:
+            await auth(ws, broadcaster)
+            # The same user, but the map was opened by a dispatcher.
+            token_lives(60, role=Role.ADMIN)
+
+            await send(ws, "auth", token="of another role")
+
+            assert await receive(ws) == {
+                "type": "error",
+                "data": {"code": "auth_failed", "message": "the token was not accepted"},
+            }
+            await tick_and_receive(ws, broadcaster)
+            assert await expect_close(ws) == 4410
+
+    async def test_renewal_that_arrives_together_with_the_deadline_is_in_time(
+        self, ws_app, broadcaster, token_lives, monkeypatch
+    ):
+        async def receive_at_the_deadline(websocket):
+            raw = await receive_raw(websocket)
+            if '"auth"' in raw:
+                # Block the event loop: the message and the timeout are ready at once.
+                time.sleep(ROOMY_LIFETIME_S)
+            return raw
+
+        monkeypatch.setattr(dispatcher, "receive_raw", receive_at_the_deadline)
+        token_lives(ROOMY_LIFETIME_S, role=Role.DISPATCHER)
+        async with connect() as ws:
+            await auth(ws, broadcaster)
+            token_lives(60, role=Role.DISPATCHER)
+
+            await send(ws, "auth", token="fresh")
+
+            assert (await receive(ws))["type"] == "auth_renewed"
+            await tick_and_receive(ws, broadcaster)
 
 
 # ---------------------------------------------------------------------------
