@@ -26,6 +26,11 @@ REFRESH_URL = reverse("accounts:token-refresh")
 LOGOUT_URL = reverse("accounts:logout")
 
 
+# The name that makes the longest tokens: as many characters as the form takes, each
+# an emoji, which a token spells as two \uXXXX escapes.
+LONGEST_NAME = {"first_name": "😀" * 150, "last_name": "😀" * 150}
+
+
 def log_in(client, email, password=DEFAULT_PASSWORD):
     return client.post(LOGIN_URL, {"email": email, "password": password}, format="json")
 
@@ -284,6 +289,14 @@ class TestTokenRefresh:
         assert (access["token_type"], access["user_id"]) == ("access", passenger.pk)
         assert jwt.get_unverified_header(body["access"])["kid"] == settings.JWT_KEY_ID
 
+    def test_user_with_the_longest_name_can_refresh(self, api_client):
+        user = make_passenger(**LONGEST_NAME)
+        refresh = log_in(api_client, user.email).json()["refresh"]
+
+        response = refresh_with(api_client, refresh)
+
+        assert response.status_code == status.HTTP_200_OK
+
     def test_used_refresh_token_works_only_once(self, api_client, refresh):
         refresh_with(api_client, refresh)
 
@@ -358,7 +371,7 @@ class TestTokenRefresh:
 
         assert_token_invalid(refresh_with(api_client, refresh))
 
-    @pytest.mark.parametrize("garbage", ["garbage", "a.b.c", "x" * 4096])
+    @pytest.mark.parametrize("garbage", ["garbage", "a.b.c", "x" * 8192])
     def test_garbage_is_token_invalid(self, api_client, garbage):
         assert_token_invalid(refresh_with(api_client, garbage))
 
@@ -427,6 +440,14 @@ class TestLogout:
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert response.content == b""
 
+    def test_user_with_the_longest_name_can_log_out(self, api_client):
+        user = make_passenger(**LONGEST_NAME)
+        refresh = log_in(api_client, user.email).json()["refresh"]
+
+        response = log_out(api_client, refresh)
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+
     def test_refresh_token_stops_working_after_logout(self, api_client, tokens):
         log_out(api_client, tokens["refresh"])
 
@@ -475,7 +496,7 @@ class TestLogout:
         assert log_out(api_client, tokens["refresh"]).status_code == status.HTTP_204_NO_CONTENT
 
     def test_refresh_token_longer_than_any_real_one_is_a_validation_error(self, api_client):
-        response = log_out(api_client, "x" * 4097)
+        response = log_out(api_client, "x" * 8193)
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["error"]["details"]["refresh"][0]["code"] == "max_length"
