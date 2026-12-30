@@ -198,6 +198,10 @@ async def close_socket(
 ) -> None:
     """Count and log the close, then send the close frame if anyone can still get it.
 
+    A socket that takes no messages may not take the close frame either, so this ends
+    after WS_CLOSE_TIMEOUT_S anyway. The TCP connection may outlive it: the server closes
+    it only once the client has taken what is still in the write buffer, or is gone.
+
     `reason` goes to the client and the log, `detail` only to the log (see WsClose).
     `role` labels the metric ("unknown" before auth); `endpoint` and `who` only go
     into the log line, e.g. "driver" and "driver 42".
@@ -215,6 +219,11 @@ async def close_socket(
         and websocket.client_state is WebSocketState.CONNECTED
     ):
         try:
-            await websocket.close(code, reason)
+            async with asyncio.timeout(config.WS_CLOSE_TIMEOUT_S) as limit:
+                await websocket.close(code, reason)
         except WebSocketDisconnect:
             pass  # the client left at the same moment
+        except TimeoutError:
+            if not limit.expired():
+                raise  # a TimeoutError from below, not this limit: a bug to see
+            logger.warning("The %s client (%s) did not take the close frame in time", endpoint, who)

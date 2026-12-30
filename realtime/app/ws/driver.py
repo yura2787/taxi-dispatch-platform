@@ -6,8 +6,9 @@ Life of a connection:
 2. bind the driver to this connection in Redis (driver_connect), then register it,
    which tells an older connection of the same driver to close with 4409;
 3. send state_snapshot, then serve messages until the client leaves, goes idle
-   (4000), floods (1008), sends a too big message (1009), is superseded (4409) or its
-   token expires (4410); an auth message with a fresh token puts the expiry off;
+   (4000), floods (1008), sends a too big message (1009), does not take what is sent
+   within WS_SEND_TIMEOUT_S (1013), is superseded (4409) or its token expires (4410);
+   an auth message with a fresh token puts the expiry off;
 4. on the way out, take the driver out of the GEO sets, if this connection still
    owns them (driver_disconnect).
 
@@ -59,6 +60,7 @@ from app.ws.common import (
     close_socket,
     receive_raw,
     renewed_principal,
+    send_text,
     token_deadline,
 )
 from app.ws.limits import RateVerdict, TokenBucket
@@ -335,7 +337,24 @@ class DriverSession:
         return await receive_raw(self._websocket)
 
     async def _send(self, message: BaseModel) -> None:
-        await self._websocket.send_text(message.model_dump_json())
+        """Send, or close with 1013 if the client does not take it in time.
+
+        Every send of the session goes through here. A takeover and the token's expiry
+        are not noticed during a send, so without the limit a client that stops reading
+        would outlive both.
+        """
+        try:
+            await send_text(
+                self._websocket,
+                message.model_dump_json(),
+                too_slow="the client does not take what is sent",
+            )
+        except WsClose:
+            # 4409 if taken over meanwhile: a client that gets 1013 reconnects, and would
+            # push out the newer connection.
+            if self._connection.superseded:
+                self._raise_ended()
+            raise
 
     async def _send_snapshot(self) -> None:
         state = await self._store.get_state(self._driver_id)

@@ -240,25 +240,15 @@ class DispatcherSession:
         await self._send_text(ErrorMessage.build(code, SHARED_ERROR_TEXT[code]).model_dump_json())
 
     async def _close(self, code: CloseCode, reason: str, detail: str | None = None) -> None:
-        # A socket that took no snapshot may not take the close frame either: the
-        # session ends after WS_CLOSE_TIMEOUT_S anyway (the close is already counted and
-        # logged by then). The TCP connection may outlive it: the server closes it only
-        # once the client has taken what is still in the write buffer, or is gone.
-        try:
-            async with asyncio.timeout(config.WS_CLOSE_TIMEOUT_S) as limit:
-                await close_socket(
-                    self._websocket,
-                    code,
-                    reason,
-                    detail,
-                    role=self._role,
-                    endpoint="dispatcher",
-                    who=self._who,
-                )
-        except TimeoutError:
-            if not limit.expired():
-                raise
-            logger.warning("The page of %s did not take the close frame in time", self._who)
+        await close_socket(
+            self._websocket,
+            code,
+            reason,
+            detail,
+            role=self._role,
+            endpoint="dispatcher",
+            who=self._who,
+        )
 
     def _cleanup(self) -> None:
         if self._slot is not None:

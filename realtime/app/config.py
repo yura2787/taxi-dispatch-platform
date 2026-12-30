@@ -81,10 +81,10 @@ WS_IDLE_TIMEOUT_S = 45
 # ~112 KB, not ~16 KB.
 WS_MAX_MESSAGE_BYTES = 8192
 
-# A client that does not take a message sent with ws.common.send_text within this time
-# is closed as too slow (1013) and reconnects with backoff. The largest message is a
-# snapshot for a map page: on a link too slow for ~100 KB in 5 s the page would only fall
-# further behind. At least two snapshot intervals, so one slow moment is forgiven.
+# A client that does not take a message within this time is closed as too slow (1013)
+# and reconnects with backoff. The largest message is a snapshot for a map page: on a
+# link too slow for ~100 KB in 5 s the page would only fall further behind. At least two
+# snapshot intervals, so one slow moment is forgiven.
 WS_SEND_TIMEOUT_S = 5
 
 # Closing such a connection gets this long: a socket that takes no data will not take

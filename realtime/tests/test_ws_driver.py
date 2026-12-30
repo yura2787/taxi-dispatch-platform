@@ -1,6 +1,7 @@
 """Driver WebSocket endpoint end to end, through httpx-ws and a real Redis: handshake
 and its close codes, real access tokens, the takeover by a second connection, disconnects,
-every message type, limits, the token's expiry and renewal, Redis failures and metrics.
+every message type, limits, the token's expiry and renewal, Redis failures, a client
+that stops reading and metrics.
 
 The app runs in-process, in the test's event loop. Time that the checks depend on
 comes from FakeClock; only the WebSocket timeouts are real, shortened to 0.05 s.
@@ -8,6 +9,7 @@ After every test the driver invariants (tests/invariants.py) must hold.
 """
 
 import asyncio
+import json
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -995,6 +997,100 @@ class TestRedisFailures:
 
         assert open_driver_connections() == before
         assert "disconnect not recorded" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# A client that stops reading
+# ---------------------------------------------------------------------------
+
+
+class StalledSocket:
+    """A driver on a stand-in socket: authenticates, goes online, sends a point in the
+    centre and a ping. Takes both snapshots, but not the pong: that send waits forever,
+    as on a real link whose client stopped reading. So does the close frame, if
+    `close_hangs`."""
+
+    application_state = WebSocketState.CONNECTED
+    client_state = WebSocketState.CONNECTED
+
+    def __init__(self, clock, *, close_hangs: bool = False):
+        lat, lon = CENTRE
+        point = {"lat": lat, "lon": lon, "heading": 90.0, "speed": 10.0, "ts": clock.now_ms()}
+        self._frames = [
+            json.dumps({"type": message_type, "data": data})
+            for message_type, data in [
+                ("auth", {"token": TOKEN}),
+                ("go_online", {}),
+                ("location", point),
+                ("ping", {}),
+            ]
+        ]
+        self._close_hangs = close_hangs
+        self.stalled = asyncio.Event()
+        self.closed_with: int | None = None
+
+    async def accept(self) -> None:
+        pass
+
+    async def receive(self) -> dict:
+        return {"type": "websocket.receive", "text": self._frames.pop(0)}
+
+    async def send_text(self, text: str) -> None:
+        if json.loads(text)["type"] == "pong":
+            self.stalled.set()
+            await asyncio.Event().wait()
+
+    async def close(self, code: int, reason: str) -> None:
+        self.closed_with = code
+        if self._close_hangs:
+            await asyncio.Event().wait()
+
+
+@pytest.fixture
+def short_send_timeouts(monkeypatch):
+    monkeypatch.setattr(config, "WS_SEND_TIMEOUT_S", SHORT_TIMEOUT_S)
+    monkeypatch.setattr(config, "WS_CLOSE_TIMEOUT_S", SHORT_TIMEOUT_S)
+
+
+@pytest.mark.usefixtures("ws_app", "profile", "short_send_timeouts")
+class TestClientThatStopsReading:
+    @pytest.mark.parametrize("close_hangs", [False, True], ids=["takes the close", "takes nothing"])
+    async def test_is_closed_with_1013_and_leaves_nothing_behind(
+        self, redis, store, clock, caplog, close_hangs
+    ):
+        registry = app.state.driver_connections
+        connections = open_driver_connections()
+        accepted = sample("location_updates_total", result="accepted")
+        closes = sample("ws_closes_total", role="driver", code="1013")
+        socket = StalledSocket(clock, close_hangs=close_hangs)
+
+        async with asyncio.timeout(1):
+            await DriverSession(socket, store, registry, clock).run()
+
+        assert socket.closed_with == 1013
+        assert sample("ws_closes_total", role="driver", code="1013") == closes + 1
+        assert ("did not take the close frame in time" in caplog.text) is close_hangs
+        # The point was accepted, so the driver was in the GEO set and had to leave it.
+        assert sample("location_updates_total", result="accepted") == accepted + 1
+        assert await drivers_near(redis) == []
+        assert (await store.get_state(DRIVER)).status == "available"
+        assert len(registry) == 0
+        assert open_driver_connections() == connections
+
+    async def test_is_closed_with_4409_if_taken_over_meanwhile(self, store, clock):
+        # On 1013 the old client would reconnect and push out the newer connection.
+        registry = app.state.driver_connections
+        socket = StalledSocket(clock)
+        session = asyncio.create_task(DriverSession(socket, store, registry, clock).run())
+        newer = Connection("newer")
+
+        async with asyncio.timeout(1):
+            await socket.stalled.wait()
+            registry.register(DRIVER, newer)
+            await session
+
+        assert socket.closed_with == 4409
+        assert registry.get(DRIVER) is newer
 
 
 # ---------------------------------------------------------------------------
