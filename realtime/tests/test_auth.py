@@ -1,5 +1,6 @@
-"""Authentication of WebSocket clients: dev token parsing and the DEV_AUTH guard, and the
-check of Django's access tokens: the signature and its key, every claim, the lifetime.
+"""Authentication of WebSocket clients: dev token parsing and the DEV_AUTH guard, the
+check of Django's access tokens (the signature and its key, every claim, the lifetime),
+and which of the two checks a token gets.
 
 Tokens are checked against the real clock (PyJWT reads it), so the times in the tests
 are seconds away from a limit, never at it.
@@ -25,6 +26,7 @@ from app.auth import (
     Role,
     TokenExpired,
     get_authenticator,
+    set_jwt_authenticator,
     warn_if_dev_auth,
 )
 from app.keys import key_id
@@ -100,9 +102,6 @@ class TestDevAuthenticator:
 
         with pytest.raises(AuthError, match="disabled"):
             DevAuthenticator().authenticate("dev:driver:42")
-
-    def test_get_authenticator_returns_the_dev_authenticator(self):
-        assert isinstance(get_authenticator(), DevAuthenticator)
 
 
 class TestDevAuthFlag:
@@ -385,3 +384,49 @@ class TestJwtLifetime:
         token = make_access_token(jwt_private_key, iat=int(time.time()) + 15)
 
         assert_invalid(authenticator, token, "not yet valid")
+
+
+# ---------------------------------------------------------------------------
+# Which check a token gets
+# ---------------------------------------------------------------------------
+
+
+class TestGetAuthenticator:
+    def test_both_kinds_of_tokens_are_accepted_while_dev_auth_is_on(
+        self, dev_auth, jwt_private_key
+    ):
+        token = make_access_token(jwt_private_key, user_id=7, role="admin")
+
+        assert get_authenticator().authenticate("dev:driver:42").user_id == 42
+        assert get_authenticator().authenticate(token).user_id == 7
+
+    def test_only_access_tokens_are_accepted_while_dev_auth_is_off(
+        self, monkeypatch, jwt_private_key
+    ):
+        monkeypatch.setattr(config, "DEV_AUTH", False)
+        token = make_access_token(jwt_private_key, user_id=7)
+
+        assert get_authenticator().authenticate(token).user_id == 7
+        with pytest.raises(AuthError):
+            get_authenticator().authenticate("dev:driver:42")
+
+    def test_flag_is_read_on_every_call(self, monkeypatch, dev_auth):
+        authenticator = get_authenticator()
+        assert authenticator.authenticate("dev:driver:42").user_id == 42
+
+        monkeypatch.setattr(config, "DEV_AUTH", False)
+
+        with pytest.raises(AuthError):
+            authenticator.authenticate("dev:driver:42")
+
+    def test_malformed_dev_token_is_not_tried_as_an_access_token(self, dev_auth):
+        with pytest.raises(AuthError, match="malformed dev token"):
+            get_authenticator().authenticate("dev:root:1")
+
+    def test_access_token_is_refused_until_the_keys_are_loaded(self, dev_auth, jwt_private_key):
+        set_jwt_authenticator(None)
+
+        with pytest.raises(AuthError, match="not set up"):
+            get_authenticator().authenticate(make_access_token(jwt_private_key))
+        # Dev tokens need no keys.
+        assert get_authenticator().authenticate("dev:driver:42").user_id == 42

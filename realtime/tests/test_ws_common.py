@@ -17,10 +17,8 @@ from pydantic import BaseModel, Field, TypeAdapter
 from starlette.websockets import WebSocketState
 
 from app import config
-from app.auth import JwtAuthenticator, Principal, Role
-from app.keys import key_id
+from app.auth import Principal, Role
 from app.schemas.ws import AuthMessage, CloseCode, ErrorCode, PingMessage, parse_with
-from app.ws import common
 from app.ws.common import (
     RenewalRefused,
     WsClose,
@@ -96,14 +94,6 @@ def authenticate_admin(authenticate_as):
     return run
 
 
-@pytest.fixture
-def django_tokens(jwt_private_key, monkeypatch) -> None:
-    """Accept the tokens of make_access_token(jwt_private_key), and no dev ones."""
-    public_key = jwt_private_key.public_key()
-    authenticator = JwtAuthenticator({key_id(public_key): public_key})
-    monkeypatch.setattr(common, "get_authenticator", lambda: authenticator)
-
-
 class TestAuthenticate:
     async def test_admin_token_is_accepted_where_admin_is_required(self, authenticate_admin):
         principal = await authenticate_admin(frame("auth", token="dev:admin:7"))
@@ -177,7 +167,7 @@ class TestAuthenticate:
         assert exc_info.value.detail == "malformed dev token"
 
     async def test_expired_token_closes_with_4410_and_a_bad_one_with_4401(
-        self, authenticate_admin, jwt_private_key, django_tokens
+        self, authenticate_admin, jwt_private_key
     ):
         expired = make_access_token(jwt_private_key, role="admin", expires_in_s=-60)
         refresh = make_access_token(jwt_private_key, role="admin", token_type="refresh")
@@ -218,7 +208,7 @@ ADMIN_7 = Principal(user_id=7, role=Role.ADMIN, expires_at_ms=1)
 
 
 class TestRenewedPrincipal:
-    def test_fresh_token_of_the_same_user_gives_its_expiry(self, jwt_private_key, django_tokens):
+    def test_fresh_token_of_the_same_user_gives_its_expiry(self, jwt_private_key):
         exp = int(time.time()) + 900
         token = make_access_token(jwt_private_key, user_id=7, role="admin", exp=exp)
 
@@ -239,7 +229,7 @@ class TestRenewedPrincipal:
         ids=["another user", "another role", "refresh token", "expired"],
     )
     def test_other_token_is_refused_and_only_the_log_says_why(
-        self, jwt_private_key, django_tokens, caplog, claims, why
+        self, jwt_private_key, caplog, claims, why
     ):
         token = make_access_token(jwt_private_key, **({"user_id": 7, "role": "admin"} | claims))
 
@@ -258,7 +248,7 @@ class TestRenewedPrincipal:
         assert exc_info.value.code is ErrorCode.AUTH_FAILED
         assert "a token without an expiry" in caplog.text
 
-    def test_dev_connection_has_nothing_to_renew(self, jwt_private_key, django_tokens):
+    def test_dev_connection_has_nothing_to_renew(self, jwt_private_key):
         endless = Principal(user_id=7, role=Role.ADMIN)
         token = make_access_token(jwt_private_key, user_id=7, role="admin")
 

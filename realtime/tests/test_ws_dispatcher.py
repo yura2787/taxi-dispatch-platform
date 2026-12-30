@@ -1,7 +1,7 @@
 """Dispatcher map endpoint end to end, through httpx-ws and a real Redis: the
-handshake and its close codes, snapshots, several tabs and their limit, messages,
-limits, the idle timeout, the token's expiry and renewal, metrics, and that a watching
-page changes nothing.
+handshake and its close codes, real access tokens, snapshots, several tabs and their
+limit, messages, limits, the idle timeout, the token's expiry and renewal, metrics, and
+that a watching page changes nothing.
 
 The app runs in-process; the lifespan does not run under the test transport, so the
 broadcaster sits in app.state without its loop and tests tick it themselves. A few
@@ -35,7 +35,7 @@ from app.ws.broadcaster import SnapshotBroadcaster
 from app.ws.common import receive_raw
 from app.ws.dispatcher import DispatcherSession
 from app.ws.manager import ConnectionRegistry
-from tests.factories import CENTRE, NOW_MS, make_live_driver
+from tests.factories import CENTRE, NOW_MS, make_access_token, make_live_driver
 from tests.invariants import assert_driver_invariants
 from tests.redis_spy import READ_COMMANDS, spy_on
 
@@ -320,6 +320,61 @@ class TestHandshake:
             await send(ws, "auth", token=TOKEN)
 
             assert await expect_close(ws) == 4401
+
+
+# ---------------------------------------------------------------------------
+# Real access tokens
+# ---------------------------------------------------------------------------
+
+
+class TestDjangoTokens:
+    """With DEV_AUTH off, as in production: only tokens signed by Django get in."""
+
+    @pytest.fixture(autouse=True)
+    def dev_auth(self, monkeypatch):
+        monkeypatch.setattr(config, "DEV_AUTH", False)
+
+    @pytest.mark.parametrize("role", MAP_ROLES)
+    async def test_dispatchers_and_admins_get_the_map(
+        self, ws_app, broadcaster, jwt_private_key, role
+    ):
+        async with connect() as ws:
+            await auth(ws, broadcaster, token=make_access_token(jwt_private_key, role=role))
+
+            await tick_and_receive(ws, broadcaster)
+
+    @pytest.mark.parametrize("role", ["driver", "passenger"])
+    async def test_other_roles_close_with_4403(self, ws_app, jwt_private_key, role):
+        async with connect() as ws:
+            await send(ws, "auth", token=make_access_token(jwt_private_key, role=role))
+
+            assert await expect_close(ws) == 4403
+
+    async def test_longest_name_fits_the_message_limit(self, ws_app, broadcaster, jwt_private_key):
+        # 300 characters is the most Django allows, and an emoji takes the most bytes.
+        token = make_access_token(jwt_private_key, role="dispatcher", name="\N{TAXI}" * 300)
+
+        async with connect() as ws:
+            await auth(ws, broadcaster, token=token)
+
+    @pytest.mark.parametrize(
+        ("claims", "code"),
+        [({"expires_in_s": -60}, 4410), ({"token_type": "refresh"}, 4401)],
+        ids=["expired", "refresh token"],
+    )
+    async def test_unusable_token_closes_the_page(self, ws_app, jwt_private_key, claims, code):
+        async with connect() as ws:
+            await send(ws, "auth", token=make_access_token(jwt_private_key, role="admin", **claims))
+
+            assert await expect_close(ws) == code
+
+    async def test_fresh_token_renews_the_page(self, ws_app, broadcaster, jwt_private_key):
+        async with connect() as ws:
+            await auth(ws, broadcaster, token=make_access_token(jwt_private_key, role="admin"))
+
+            await send(ws, "auth", token=make_access_token(jwt_private_key, role="admin"))
+
+            assert await receive(ws) == {"type": "auth_renewed", "data": {}}
 
 
 # ---------------------------------------------------------------------------

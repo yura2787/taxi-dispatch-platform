@@ -1,6 +1,6 @@
 """Driver WebSocket endpoint end to end, through httpx-ws and a real Redis: handshake
-and its close codes, the takeover by a second connection, disconnects, every message
-type, limits, the token's expiry and renewal, Redis failures and metrics.
+and its close codes, real access tokens, the takeover by a second connection, disconnects,
+every message type, limits, the token's expiry and renewal, Redis failures and metrics.
 
 The app runs in-process, in the test's event loop. Time that the checks depend on
 comes from FakeClock; only the WebSocket timeouts are real, shortened to 0.05 s.
@@ -29,7 +29,7 @@ from app.ws import driver
 from app.ws.common import receive_raw
 from app.ws.driver import DriverSession
 from app.ws.manager import Connection, ConnectionRegistry
-from tests.factories import make_driver_profile
+from tests.factories import make_access_token, make_driver_profile
 from tests.invariants import assert_driver_invariants
 
 DRIVER = 1
@@ -292,6 +292,65 @@ class TestHandshake:
             assert open_driver_connections() == before + 1
 
         assert open_driver_connections() == before
+
+
+# ---------------------------------------------------------------------------
+# Real access tokens
+# ---------------------------------------------------------------------------
+
+
+class TestDjangoTokens:
+    """With DEV_AUTH off, as in production: only tokens signed by Django get in."""
+
+    @pytest.fixture(autouse=True)
+    def dev_auth(self, monkeypatch):
+        monkeypatch.setattr(config, "DEV_AUTH", False)
+
+    async def test_driver_goes_online(self, ws_app, profile, jwt_private_key):
+        async with connect() as ws:
+            await auth(ws, make_access_token(jwt_private_key, user_id=DRIVER))
+
+            assert (await go_online(ws))["status"] == "available"
+
+    @pytest.mark.parametrize("role", ["passenger", "dispatcher", "admin"])
+    async def test_other_roles_close_with_4403(self, ws_app, profile, jwt_private_key, role):
+        # The id of a driver who may work: only the role is wrong.
+        token = make_access_token(jwt_private_key, user_id=DRIVER, role=role)
+
+        async with connect() as ws:
+            await send(ws, "auth", token=token)
+
+            assert await expect_close(ws) == 4403
+
+    async def test_longest_name_fits_the_message_limit(self, ws_app, profile, jwt_private_key):
+        # 300 characters is the most Django allows, and an emoji takes the most bytes.
+        token = make_access_token(jwt_private_key, user_id=DRIVER, name="\N{TAXI}" * 300)
+
+        async with connect() as ws:
+            await auth(ws, token)
+
+    @pytest.mark.parametrize(
+        ("claims", "code"),
+        [({"expires_in_s": -60}, 4410), ({"token_type": "refresh"}, 4401)],
+        ids=["expired", "refresh token"],
+    )
+    async def test_unusable_token_closes_the_connection(
+        self, ws_app, profile, jwt_private_key, claims, code
+    ):
+        async with connect() as ws:
+            await send(
+                ws, "auth", token=make_access_token(jwt_private_key, user_id=DRIVER, **claims)
+            )
+
+            assert await expect_close(ws) == code
+
+    async def test_fresh_token_renews_the_connection(self, ws_app, profile, jwt_private_key):
+        async with connect() as ws:
+            await auth(ws, make_access_token(jwt_private_key, user_id=DRIVER))
+
+            await send(ws, "auth", token=make_access_token(jwt_private_key, user_id=DRIVER))
+
+            assert await receive(ws) == {"type": "auth_renewed", "data": {}}
 
 
 # ---------------------------------------------------------------------------

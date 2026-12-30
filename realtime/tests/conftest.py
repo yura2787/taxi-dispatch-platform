@@ -3,7 +3,7 @@ Service-wide test fixtures.
 
 Only universal fixtures live here: an HTTP client for the app, a real Redis, a
 controllable clock, a config read again from the environment, the key that signs access
-tokens and a token that expires when the test says.
+tokens (accepted in every test) and a token that expires when the test says.
 Domain fixtures (drivers, offers, ...) belong in the test module that needs them,
 or in a ``conftest.py`` of a test subpackage once there is one.
 
@@ -12,15 +12,19 @@ needs a differently configured object just overrides it locally.
 """
 
 import importlib
+from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from redis.asyncio import Redis
 
 from app import config
-from app.auth import Principal, Role
+from app.auth import JwtAuthenticator, Principal, Role, set_jwt_authenticator
 from app.clock import Clock
+from app.keys import load_public_keys
 from app.main import app
 from app.ws import common
 
@@ -62,6 +66,29 @@ def jwt_private_key() -> rsa.RSAPrivateKey:
     """The key that signs the access tokens of the tests, new on every run: the dev key
     in keys/ is never used. One for the whole run, as making a key is slow."""
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+@pytest.fixture(scope="session")
+def jwt_public_key_path(jwt_private_key, tmp_path_factory) -> Path:
+    """The PEM file of the public half, as the gateway gets it from Django's key pair."""
+    path = tmp_path_factory.mktemp("jwt-keys") / "jwt_public.pem"
+    path.write_bytes(
+        jwt_private_key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    )
+    return path
+
+
+@pytest.fixture(autouse=True)
+def accept_test_access_tokens(jwt_public_key_path) -> Iterator[None]:
+    """The key of the tests in place of the configured one, which in the container is the
+    dev key, and its tokens accepted without the lifespan, as after a startup."""
+    # Not the shared `monkeypatch`: requested here, it would be set up before every other
+    # fixture, and a test's patches would be undone only after the cleanup of them all.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(config, "JWT_PUBLIC_KEY_PATHS", (str(jwt_public_key_path),))
+        set_jwt_authenticator(JwtAuthenticator(load_public_keys(config.JWT_PUBLIC_KEY_PATHS)))
+        yield
+        set_jwt_authenticator(None)
 
 
 @pytest.fixture

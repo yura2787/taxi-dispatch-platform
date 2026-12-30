@@ -2,7 +2,8 @@
 
 The handshake that carries the token does not depend on its kind; there are two checks
 behind one interface. DevAuthenticator takes unsigned dev tokens, only with DEV_AUTH=1.
-JwtAuthenticator takes the access tokens that Django signs; it is not in use yet.
+JwtAuthenticator takes the access tokens that Django signs, with or without DEV_AUTH.
+get_authenticator() gives the check that chooses between them by the token.
 
 No error text here may contain a token or a part of one: the texts go to the log.
 """
@@ -147,8 +148,31 @@ def _principal(claims: dict) -> Principal:
     )
 
 
+# The check of Django's tokens. None until startup: the keys are not read at import. Kept
+# in the module, not in app.state, as the handshake does not depend on the app.
+_jwt_authenticator: Authenticator | None = None
+
+
+def set_jwt_authenticator(authenticator: Authenticator | None) -> None:
+    """Called at startup with the check built on the loaded keys, with None at shutdown."""
+    global _jwt_authenticator
+    _jwt_authenticator = authenticator
+
+
+class _AnyTokenAuthenticator:
+    """Dev tokens to DevAuthenticator while DEV_AUTH is on, everything else to the check
+    of Django's tokens. They cannot be mixed up: a JWT has no colon."""
+
+    def authenticate(self, token: str) -> Principal:
+        if config.DEV_AUTH and token.startswith("dev:"):
+            return DevAuthenticator().authenticate(token)
+        if _jwt_authenticator is None:
+            raise AuthError("the check of access tokens is not set up")
+        return _jwt_authenticator.authenticate(token)
+
+
 def get_authenticator() -> Authenticator:
-    return DevAuthenticator()
+    return _AnyTokenAuthenticator()
 
 
 def warn_if_dev_auth() -> None:

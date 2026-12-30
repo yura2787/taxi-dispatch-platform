@@ -1,6 +1,6 @@
-"""App wiring: what the lifespan creates for the request and WebSocket handlers, and
-that it stops the snapshot loop and closes the clients it created however the app
-stops, the loop first."""
+"""App wiring: what the lifespan creates for the request and WebSocket handlers, that it
+does not start without the key of the access tokens, and that it stops the snapshot loop
+and closes the clients it created however the app stops, the loop first."""
 
 import asyncio
 import logging
@@ -9,13 +9,16 @@ import httpx
 import pytest
 
 from app import config, main
+from app.auth import AuthError, get_authenticator, set_jwt_authenticator
 from app.clock import Clock
+from app.keys import JwtKeyError
 from app.main import app, lifespan
 from app.redis_client import create_redis
 from app.services.drivers import DriverStore
 from app.services.osrm import OsrmClient
 from app.ws.broadcaster import SnapshotBroadcaster
 from app.ws.manager import ConnectionRegistry
+from tests.factories import make_access_token
 
 STATE = ("redis", "osrm", "drivers", "driver_connections", "clock", "snapshots")
 
@@ -96,6 +99,31 @@ class TestStartup:
             assert isinstance(app.state.clock, Clock)
             assert isinstance(app.state.snapshots, SnapshotBroadcaster)
             assert await app.state.redis.ping()
+
+    @pytest.mark.parametrize("paths", [(), ("/no/such/key.pem",)], ids=["not set", "no file"])
+    async def test_app_does_not_start_without_the_public_key(self, closed, monkeypatch, paths):
+        # Dev tokens would do without it, but nobody would notice that real ones do not work.
+        monkeypatch.setattr(config, "DEV_AUTH", True)
+        monkeypatch.setattr(config, "JWT_PUBLIC_KEY_PATHS", paths)
+
+        with pytest.raises(JwtKeyError, match="make jwt-keys"):
+            async with lifespan(app):
+                pass  # pragma: no cover - startup fails before the app runs
+
+        # Not even created: the keys come first.
+        assert app.state.redis is None
+        assert app.state.osrm is None
+        assert closed == []
+
+    async def test_access_tokens_are_accepted_only_while_the_app_runs(self, jwt_private_key):
+        set_jwt_authenticator(None)
+        token = make_access_token(jwt_private_key, user_id=7)
+
+        async with lifespan(app):
+            assert get_authenticator().authenticate(token).user_id == 7
+
+        with pytest.raises(AuthError, match="not set up"):
+            get_authenticator().authenticate(token)
 
 
 class TestShutdown:
