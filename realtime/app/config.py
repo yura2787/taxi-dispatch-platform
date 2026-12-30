@@ -27,6 +27,15 @@ JWT_PUBLIC_KEY_PATHS = tuple(
     path.strip() for path in os.environ.get("JWT_PUBLIC_KEY_PATHS", "").split(",") if path.strip()
 )
 
+# Who issues the tokens and for whom. Keep in sync with SIMPLE_JWT in
+# core/config/settings/base.py: with another value every token is refused.
+JWT_ISSUER = "rideflow-core"
+JWT_AUDIENCE = "rideflow"
+
+# How far apart the clocks of the two services may drift: a token is accepted this much
+# before its iat and after its exp.
+JWT_LEEWAY_S = 10
+
 # --- OSRM (routes along Chernivtsi streets) ---
 OSRM_URL = os.environ.get("OSRM_URL", "http://osrm:5000")
 

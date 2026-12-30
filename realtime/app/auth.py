@@ -1,15 +1,21 @@
 """Authentication of WebSocket clients: a token in, a Principal out.
 
-The handshake that carries the token is final; only the token check changes.
-Today it is DevAuthenticator (unsigned dev tokens, only with DEV_AUTH=1); stage 2
-replaces it with a JWT authenticator behind the same interface.
+The handshake that carries the token does not depend on its kind; there are two checks
+behind one interface. DevAuthenticator takes unsigned dev tokens, only with DEV_AUTH=1.
+JwtAuthenticator takes the access tokens that Django signs; it is not in use yet.
+
+No error text here may contain a token or a part of one: the texts go to the log.
 """
 
 import logging
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
+
+import jwt
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 
 from app import config
 
@@ -27,10 +33,18 @@ class Role(StrEnum):
 class Principal:
     user_id: int
     role: Role
+    # When the token stops being accepted, the leeway included. None: a dev token, which
+    # never expires.
+    expires_at_ms: int | None = None
 
 
 class AuthError(Exception):
     """The token is invalid, or tokens of this kind are not accepted."""
+
+
+class TokenExpired(AuthError):
+    """The token was signed by us, but its time is over: the client needs a fresh one, not
+    a new login."""
 
 
 class Authenticator(Protocol):
@@ -59,6 +73,78 @@ class DevAuthenticator:
             raise AuthError("malformed dev token")
         role, user_id = match.groups()
         return Principal(user_id=int(user_id), role=Role(role))
+
+
+# Every claim of an access token (the contract is in core/apps/accounts/tokens.py). PyJWT
+# requires none by default: a token without exp would be valid forever.
+_REQUIRED_CLAIMS = ("token_type", "exp", "iat", "jti", "user_id", "role", "name", "iss", "aud")
+
+
+class JwtAuthenticator:
+    """Accepts the RS256 access tokens that Django signs.
+
+    `keys` are the public keys by kid (app.keys.load_public_keys). The check is
+    synchronous, on the event loop: it takes well under 0.1 ms for an ordinary token and
+    about 0.3 ms for the longest one (measured), not worth handing over to a thread.
+    """
+
+    def __init__(self, keys: Mapping[str, RSAPublicKey]):
+        self._keys = keys
+
+    def authenticate(self, token: str) -> Principal:
+        try:
+            claims = jwt.decode(
+                token,
+                self._key_for(token),
+                # Fixed, never the alg of the header: otherwise a token "signed" with
+                # HS256 and the public key as the secret would pass.
+                algorithms=["RS256"],
+                issuer=config.JWT_ISSUER,
+                audience=config.JWT_AUDIENCE,
+                leeway=config.JWT_LEEWAY_S,
+                options={"require": list(_REQUIRED_CLAIMS)},
+            )
+        except jwt.ExpiredSignatureError as exc:
+            # Raised after the signature check, so we did sign the token, but before the
+            # checks of the other claims: an expired refresh token ends up here too.
+            raise TokenExpired(str(exc)) from None
+        except jwt.InvalidTokenError as exc:
+            raise AuthError(str(exc)) from None
+        return _principal(claims)
+
+    def _key_for(self, token: str) -> RSAPublicKey:
+        """The key the token names. Only the kid of the header is used, to choose among
+        the keys loaded at startup: a key named by an address in the header (jku, x5u)
+        or put into it (jwk) would be the attacker's own."""
+        try:
+            kid = jwt.get_unverified_header(token).get("kid")
+        except (jwt.InvalidTokenError, UnicodeEncodeError):
+            # Own text: PyJWT's quotes the header. UnicodeEncodeError: a lone surrogate.
+            raise AuthError("malformed token header") from None
+        key = self._keys.get(kid) if kid is not None else None
+        if key is None:
+            raise AuthError("no known kid in the token header")
+        return key
+
+
+def _principal(claims: dict) -> Principal:
+    """What PyJWT does not check: the kind of token and the types of our own claims."""
+    if claims["token_type"] != "access":
+        raise AuthError("not an access token")
+    # type(), not isinstance: True is an int too. The upper bound is that of a 64-bit id.
+    user_id = claims["user_id"]
+    if type(user_id) is not int or not 0 < user_id < 2**63:
+        raise AuthError("the user_id claim is not a positive 64-bit integer")
+    # PyJWT also takes a number in a string or a fraction.
+    exp = claims["exp"]
+    if type(exp) is not int:
+        raise AuthError("the exp claim is not an integer")
+    role = claims["role"]
+    if not isinstance(role, str) or role not in Role:
+        raise AuthError("unknown role in the role claim")
+    return Principal(
+        user_id=user_id, role=Role(role), expires_at_ms=(exp + config.JWT_LEEWAY_S) * 1000
+    )
 
 
 def get_authenticator() -> Authenticator:

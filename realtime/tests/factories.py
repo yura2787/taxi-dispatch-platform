@@ -1,9 +1,16 @@
 """Builders of test data: ``make_<thing>(...)`` with keyword-only arguments and
 sensible defaults, so a test spells out only what matters to it."""
 
+import time
+import uuid
+from collections.abc import Container
+
+import jwt
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from redis.asyncio import Redis
 
 from app import redis_keys
+from app.keys import key_id
 from app.services.drivers import DriverStore, LocationUpdate, Outcome
 from app.services.locations import AcceptedPoint, in_service_area
 
@@ -69,3 +76,44 @@ async def make_live_driver(
     if not connected:
         assert await store.disconnect(driver_id, conn_id) is Outcome.OK
     return driver_id
+
+
+def make_access_token(
+    private_key: RSAPrivateKey,
+    *,
+    user_id: object = 1,
+    role: object = "driver",
+    expires_in_s: int = 900,
+    kid: str | None = None,
+    headers: dict | None = None,
+    without: Container[str] = (),
+    **claims: object,
+) -> str:
+    """An access token exactly as Django issues it (core/apps/accounts/tokens.py).
+
+    `kid` defaults to that of the key; `headers` and `claims` add to or replace the
+    usual ones, a header of None is left out, and so are the claims in `without`. Times
+    are real, not FakeClock's: PyJWT reads the system clock.
+    """
+    now = int(time.time())
+    payload = {
+        "token_type": "access",
+        "exp": now + expires_in_s,
+        "iat": now,
+        "jti": uuid.uuid4().hex,
+        "user_id": user_id,
+        "role": role,
+        "name": "Taras Melnyk",
+        "iss": "rideflow-core",
+        "aud": "rideflow",
+        **claims,
+    }
+    if kid is None:
+        kid = key_id(private_key.public_key())
+    header = {"kid": kid, **(headers or {})}
+    return jwt.encode(
+        {name: value for name, value in payload.items() if name not in without},
+        private_key,
+        algorithm="RS256",
+        headers={name: value for name, value in header.items() if value is not None},
+    )

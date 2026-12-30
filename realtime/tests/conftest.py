@@ -2,7 +2,8 @@
 Service-wide test fixtures.
 
 Only universal fixtures live here: an HTTP client for the app, a real Redis, a
-controllable clock and a config read again from the environment.
+controllable clock, a config read again from the environment and the key that signs
+access tokens.
 Domain fixtures (drivers, offers, ...) belong in the test module that needs them,
 or in a ``conftest.py`` of a test subpackage once there is one.
 
@@ -14,6 +15,7 @@ import importlib
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from redis.asyncio import Redis
 
 from app import config
@@ -51,6 +53,13 @@ def reload_config(monkeypatch):
     yield lambda: importlib.reload(config)
     monkeypatch.undo()
     importlib.reload(config)
+
+
+@pytest.fixture(scope="session")
+def jwt_private_key() -> rsa.RSAPrivateKey:
+    """The key that signs the access tokens of the tests, new on every run: the dev key
+    in keys/ is never used. One for the whole run, as making a key is slow."""
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
 @pytest.fixture
