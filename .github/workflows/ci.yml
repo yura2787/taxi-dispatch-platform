@@ -236,6 +236,8 @@ jobs:
           path: infra/osrm/data/chernivtsi.*
           key: osrm-${{ hashFiles('infra/osrm/map.env') }}-${{ steps.osrm.outputs.image }}
       - run: make osrm
+      # realtime mounts the public key; the pair is made anew for every run.
+      - run: make jwt-keys
       - name: Start the stack
         run: |
           docker compose up -d --build --wait --wait-timeout 300 redis realtime dispatcher osrm

@@ -69,10 +69,14 @@ services:
       OSRM_URL: http://osrm:5000
       # Unsigned dev tokens for WebSocket auth; never set outside local development.
       DEV_AUTH: "1"
+      # Checks the tokens that django signs. Comma-separated: two keys during a rotation.
+      JWT_PUBLIC_KEY_PATHS: /keys/jwt_public.pem
     ports:
       - "${REALTIME_PORT}:8001"
     volumes:
       - ./realtime:/app
+      # This file only, never the keys/ folder: it holds the private key too.
+      - ./keys/jwt_public.pem:/keys/jwt_public.pem:ro
     # No depends_on osrm: realtime must work (with degraded routing) without it.
     depends_on:
       redis:
