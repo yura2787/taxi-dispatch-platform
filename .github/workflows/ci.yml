@@ -252,6 +252,21 @@ jobs:
           done
           docker compose logs realtime nginx
           exit 1
+      # Compression lets clients that never authenticated take gigabytes (see
+      # WS_MAX_MESSAGE_BYTES in realtime/app/config.py), and losing the uvicorn flag
+      # breaks nothing visible. Also past nginx, which could hide what realtime accepts.
+      - name: Check that realtime refuses WebSocket compression
+        run: |
+          docker compose exec -T realtime python - <<'EOF'
+          from websockets.sync.client import connect
+
+          for host in ("nginx", "localhost:8001"):
+              with connect(f"ws://{host}/rt/ws/driver", compression="deflate") as ws:
+                  extensions = ws.response.headers.get("Sec-WebSocket-Extensions")
+              print(f"{host}: {extensions}")
+              if extensions is not None:
+                  raise SystemExit(f"{host} accepted WebSocket compression")
+          EOF
       # --wait only knows the dispatcher is running; ask its metrics that it serves
       # (it may still be starting up, so a few tries, as for realtime above).
       - name: Check that the dispatcher (the reaper) is alive
