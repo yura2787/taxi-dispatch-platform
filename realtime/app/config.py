@@ -178,6 +178,13 @@ DISPATCHER_SNAPSHOT_INTERVAL_S = 2
 # On shutdown, the snapshot loop gets this long to finish its tick, then it is
 # cancelled: enough for a Redis read that hits REDIS_SOCKET_TIMEOUT_S once; a tick
 # stuck longer (several slow batches) is cut short, which is what the cancel is for.
+#
+# It starts after uvicorn has waited for the connections to close: 3 s at most
+# (--timeout-graceful-shutdown in docker-compose.yml, docker-compose.loadtest.yml and
+# the Dockerfile). Healthy clients are gone at once, but one that stopped reading would
+# hold the server for as long as its TCP connection lives. The two together must stay
+# under the 10 s after which Docker kills the container (stop_grace_period in
+# docker-compose.yml: set there, because Docker's own default is not 10 s everywhere).
 DISPATCHER_STOP_TIMEOUT_S = 5
 
 # Map pages (WebSocket connections of dispatchers and admins together) per gateway
