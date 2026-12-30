@@ -50,9 +50,13 @@ WS_AUTH_TIMEOUT_S = 5
 # ~20 s; dead TCP connections are also dropped by uvicorn's protocol-level pings.
 WS_IDLE_TIMEOUT_S = 45
 
-# Any real message is well under 1 KB (a JWT included). Keep in sync with
+# The largest message is auth: its JWT carries the user's name, up to 300 characters,
+# and a non-ASCII one is written as \uXXXX (an emoji as two of them), then in base64.
+# Measured: 744 bytes with an ordinary Latin name, 3137 with 300 Cyrillic letters, 5545
+# with 300 emoji. A limit below that would lock such users out: clients do not
+# reconnect after 1009. Everything else is well under 1 KB. Keep in sync with
 # --ws-max-size in docker-compose.yml, docker-compose.loadtest.yml and the Dockerfile.
-WS_MAX_MESSAGE_BYTES = 4096
+WS_MAX_MESSAGE_BYTES = 8192
 
 # Token bucket per connection, for every message: a phone needs ~0.5/s (a point every
 # 2-3 s plus pings), so 2/s with bursts of 10 never touches a sane client.

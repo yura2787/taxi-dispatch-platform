@@ -665,7 +665,7 @@ class TestLocationProcessingTime:
 
 
 class TestLimits:
-    async def test_message_over_4_kb_closes_with_1009(self, ws_app, profile):
+    async def test_message_over_the_size_limit_closes_with_1009(self, ws_app, profile):
         async with connect() as ws:
             await auth(ws)
 
@@ -673,7 +673,7 @@ class TestLimits:
 
             assert await expect_close(ws) == 1009
 
-    async def test_message_of_exactly_4_kb_is_read(self, ws_app, profile):
+    async def test_message_of_exactly_the_size_limit_is_read(self, ws_app, profile):
         async with connect() as ws:
             await auth(ws)
             padding = config.WS_MAX_MESSAGE_BYTES - len('{"type": "ping", "data": {}}')

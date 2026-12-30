@@ -41,6 +41,11 @@ class FakeWebSocket:
         self.closed_with = (code, reason)
 
 
+# Bytes of an auth message with the longest token Django issues: a name of 300 emoji,
+# each written as two \uXXXX escapes (measured, see WS_MAX_MESSAGE_BYTES).
+LONGEST_AUTH_MESSAGE_BYTES = 5545
+
+
 def frame(message_type: str, **data) -> str:
     return json.dumps({"type": message_type, "data": data})
 
@@ -119,6 +124,14 @@ class TestAuthenticate:
         assert exc_info.value.code is CloseCode.INVALID_TOKEN
         assert exc_info.value.reason == "invalid token"
         assert exc_info.value.detail == "malformed dev token"
+
+    async def test_auth_message_as_long_as_a_real_one_gets_is_accepted(self, authenticate_admin):
+        # Dev tokens are short, so spaces after the JSON make up the size.
+        message = frame("auth", token="dev:admin:7").ljust(LONGEST_AUTH_MESSAGE_BYTES)
+
+        principal = await authenticate_admin(message)
+
+        assert principal == Principal(user_id=7, role=Role.ADMIN)
 
     async def test_too_big_message_gets_a_generic_reason(self, authenticate_admin):
         size = config.WS_MAX_MESSAGE_BYTES + 1

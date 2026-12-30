@@ -437,7 +437,7 @@ class TestMessages:
 
 
 class TestLimits:
-    async def test_message_over_4_kb_closes_with_1009(self, ws_app, broadcaster):
+    async def test_message_over_the_size_limit_closes_with_1009(self, ws_app, broadcaster):
         async with connect() as ws:
             await auth(ws, broadcaster)
 
