@@ -9,13 +9,15 @@ the timeouts with monkeypatch.
 
 import asyncio
 import logging
+import math
 from collections.abc import Callable
 
 from fastapi import WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
 from app import config
-from app.auth import AuthError, Principal, Role, get_authenticator
+from app.auth import AuthError, Principal, Role, TokenExpired, get_authenticator
+from app.clock import Clock
 from app.metrics import WS_CLOSES
 from app.schemas.ws import AuthMessage, CloseCode, ErrorCode, InvalidMessage
 from app.ws.limits import TokenBucket
@@ -88,7 +90,8 @@ async def authenticate(
 
     `parse` is the endpoint's own message parser: a first message that is valid
     there but not auth gets its own reason. Raises WsClose with 4408 (nothing in
-    WS_AUTH_TIMEOUT_S), 4401 (not auth, invalid, bad token) or 4403 (another role).
+    WS_AUTH_TIMEOUT_S), 4401 (not auth, invalid, bad token), 4410 (the token has
+    expired) or 4403 (another role).
     """
     try:
         async with asyncio.timeout(config.WS_AUTH_TIMEOUT_S):
@@ -107,11 +110,26 @@ async def authenticate(
         raise WsClose(CloseCode.INVALID_TOKEN, "the first message must be auth")
     try:
         principal = get_authenticator().authenticate(message.data.token)
+    except TokenExpired as exc:
+        raise WsClose(CloseCode.TOKEN_EXPIRED, "token expired", str(exc)) from None
     except AuthError as exc:
         raise WsClose(CloseCode.INVALID_TOKEN, "invalid token", str(exc)) from None
     if principal.role not in roles:
         raise WsClose(CloseCode.FORBIDDEN, f"role {principal.role} may not connect here")
     return principal
+
+
+def token_deadline(principal: Principal, clock: Clock) -> float:
+    """When the connection must close because its token expires, on the clock of the
+    event loop (loop.time()); infinity for a token that never does.
+
+    A moment, not a timeout: a timeout that starts again with every message would never
+    run out for a driver, who sends a point every 2 s.
+    """
+    if principal.expires_at_ms is None:
+        return math.inf
+    remaining_s = (principal.expires_at_ms - clock.now_ms()) / 1000
+    return asyncio.get_running_loop().time() + remaining_s
 
 
 async def close_socket(

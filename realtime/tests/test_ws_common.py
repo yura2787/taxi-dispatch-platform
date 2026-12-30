@@ -5,8 +5,10 @@ The driver endpoint tests (test_ws_driver.py) cover the rest end to end. Here th
 socket is a fake that hands out prepared frames, so no app and no Redis are needed.
 """
 
+import asyncio
 import json
 import logging
+import math
 from typing import Annotated
 
 import pytest
@@ -14,10 +16,13 @@ from pydantic import BaseModel, Field, TypeAdapter
 from starlette.websockets import WebSocketState
 
 from app import config
-from app.auth import Principal, Role
+from app.auth import JwtAuthenticator, Principal, Role
+from app.keys import key_id
 from app.schemas.ws import AuthMessage, CloseCode, PingMessage, parse_with
-from app.ws.common import WsClose, authenticate, close_socket
+from app.ws import common
+from app.ws.common import WsClose, authenticate, close_socket, token_deadline
 from app.ws.limits import TokenBucket
+from tests.factories import make_access_token
 
 
 @pytest.fixture(autouse=True)
@@ -155,6 +160,26 @@ class TestAuthenticate:
         assert exc_info.value.reason == "invalid token"
         assert exc_info.value.detail == "malformed dev token"
 
+    async def test_expired_token_closes_with_4410_and_a_bad_one_with_4401(
+        self, authenticate_admin, jwt_private_key, monkeypatch
+    ):
+        public_key = jwt_private_key.public_key()
+        authenticator = JwtAuthenticator({key_id(public_key): public_key})
+        monkeypatch.setattr(common, "get_authenticator", lambda: authenticator)
+        expired = make_access_token(jwt_private_key, role="admin", expires_in_s=-60)
+        refresh = make_access_token(jwt_private_key, role="admin", token_type="refresh")
+
+        for token, code, reason in [
+            (expired, CloseCode.TOKEN_EXPIRED, "token expired"),
+            (refresh, CloseCode.INVALID_TOKEN, "invalid token"),
+        ]:
+            with pytest.raises(WsClose) as exc_info:
+                await authenticate_admin(frame("auth", token=token))
+
+            assert exc_info.value.code is code
+            assert exc_info.value.reason == reason
+            assert token not in exc_info.value.detail
+
     async def test_auth_message_as_long_as_a_real_one_gets_is_accepted(self, authenticate_admin):
         # Dev tokens are short, so spaces after the JSON make up the size.
         message = frame("auth", token="dev:admin:7").ljust(LONGEST_AUTH_MESSAGE_BYTES)
@@ -172,6 +197,19 @@ class TestAuthenticate:
         assert exc_info.value.code is CloseCode.MESSAGE_TOO_BIG
         assert exc_info.value.reason == "message too big"
         assert exc_info.value.detail == f"{size} bytes"
+
+
+class TestTokenDeadline:
+    async def test_deadline_is_as_far_away_as_the_expiry(self, clock):
+        principal = Principal(user_id=7, role=Role.ADMIN, expires_at_ms=clock.now_ms() + 90_500)
+
+        deadline = token_deadline(principal, clock)
+
+        now = asyncio.get_running_loop().time()
+        assert deadline - now == pytest.approx(90.5, abs=1)
+
+    async def test_token_without_expiry_has_no_deadline(self, clock):
+        assert token_deadline(Principal(user_id=7, role=Role.ADMIN), clock) == math.inf
 
 
 class TestCloseSocket:
@@ -237,7 +275,12 @@ class TestCloseSocket:
 
     @pytest.mark.parametrize(
         ("code", "level"),
-        [(CloseCode.TRY_AGAIN_LATER, logging.WARNING), (CloseCode.IDLE, logging.INFO)],
+        [
+            (CloseCode.TRY_AGAIN_LATER, logging.WARNING),
+            (CloseCode.INVALID_TOKEN, logging.WARNING),
+            (CloseCode.TOKEN_EXPIRED, logging.INFO),
+            (CloseCode.IDLE, logging.INFO),
+        ],
     )
     async def test_close_is_logged_at_the_level_of_its_code(self, caplog, code, level):
         caplog.set_level(logging.INFO)

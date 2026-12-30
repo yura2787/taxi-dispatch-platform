@@ -1,6 +1,6 @@
 """Driver WebSocket endpoint end to end, through httpx-ws and a real Redis: handshake
 and its close codes, the takeover by a second connection, disconnects, every message
-type, limits, Redis failures and metrics.
+type, limits, the token's expiry, Redis failures and metrics.
 
 The app runs in-process, in the test's event loop. Time that the checks depend on
 comes from FakeClock; only the WebSocket timeouts are real, shortened to 0.05 s.
@@ -21,11 +21,13 @@ from starlette.websockets import WebSocketDisconnect as StarletteWebSocketDiscon
 from starlette.websockets import WebSocketState
 
 from app import config, redis_keys
+from app.auth import Principal, Role
 from app.main import app
 from app.schemas.ws import CloseCode
 from app.services.drivers import DriverStore
+from app.ws import common
 from app.ws.driver import DriverSession
-from app.ws.manager import ConnectionRegistry
+from app.ws.manager import Connection, ConnectionRegistry
 from tests.factories import make_driver_profile
 from tests.invariants import assert_driver_invariants
 
@@ -36,6 +38,8 @@ KYIV = (50.4501, 30.5234)
 # ~3 km north of the centre.
 NORTH_3_KM = (48.3191, 25.9358)
 SHORT_TIMEOUT_S = 0.05
+# A token's life with room for the handshake and a few messages even on a slow machine.
+ROOMY_LIFETIME_S = 0.5
 
 
 @pytest.fixture(autouse=True)
@@ -704,6 +708,137 @@ class TestLimits:
             await auth(ws)
 
             assert await expect_close(ws) == 4000
+
+
+# ---------------------------------------------------------------------------
+# The token's expiry
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def token_lives(monkeypatch, clock):
+    """Make every token that of DRIVER, expiring this many seconds from now.
+
+    A stand-in for JwtAuthenticator, which reads the real clock and not FakeClock; it
+    has its own tests (test_auth.py).
+    """
+
+    def set_lifetime(seconds: float) -> None:
+        principal = Principal(
+            user_id=DRIVER, role=Role.DRIVER, expires_at_ms=clock.now_ms() + round(seconds * 1000)
+        )
+
+        class ExpiringTokens:
+            def authenticate(self, token: str) -> Principal:
+                return principal
+
+        monkeypatch.setattr(common, "get_authenticator", ExpiringTokens)
+
+    return set_lifetime
+
+
+class TestTokenExpiry:
+    async def test_silent_connection_closes_with_4410(self, ws_app, profile, token_lives):
+        token_lives(SHORT_TIMEOUT_S)
+
+        async with connect() as ws:
+            await auth(ws)
+
+            assert await expect_close(ws) == 4410
+
+    async def test_messages_do_not_put_the_expiry_off(self, ws_app, profile, token_lives):
+        token_lives(SHORT_TIMEOUT_S)
+
+        async def ping_forever(ws) -> None:
+            while True:
+                await send(ws, "ping")
+                await asyncio.sleep(SHORT_TIMEOUT_S / 5)
+
+        async with connect() as ws:
+            await auth(ws)
+            pings = asyncio.create_task(ping_forever(ws))
+
+            code = await expect_close(ws)
+
+            pings.cancel()
+            # It may also have failed on the closed socket.
+            await asyncio.gather(pings, return_exceptions=True)
+        assert code == 4410
+
+    async def test_idle_timeout_before_the_expiry_closes_with_4000(
+        self, ws_app, profile, token_lives, monkeypatch
+    ):
+        token_lives(60)
+        monkeypatch.setattr(config, "WS_IDLE_TIMEOUT_S", SHORT_TIMEOUT_S)
+
+        async with connect() as ws:
+            await auth(ws)
+
+            assert await expect_close(ws) == 4000
+
+    async def test_message_in_progress_is_finished_but_the_next_ones_are_not_handled(
+        self, ws_app, store, profile, token_lives, monkeypatch
+    ):
+        token_lives(ROOMY_LIFETIME_S)
+        go_online_now = store.go_online
+
+        async def go_online_past_the_expiry(*args):
+            await asyncio.sleep(ROOMY_LIFETIME_S)
+            return await go_online_now(*args)
+
+        monkeypatch.setattr(store, "go_online", go_online_past_the_expiry)
+
+        async with connect() as ws:
+            await auth(ws)
+            await send(ws, "go_online")
+            # Already waiting when the first one is done.
+            for _ in range(3):
+                await send(ws, "ping")
+
+            assert (await receive(ws))["data"]["status"] == "available"
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                await receive(ws)  # no pong
+        assert exc_info.value.code == 4410
+
+    async def test_superseded_connection_with_an_expired_token_closes_with_4409(
+        self, ws_app, store, profile, token_lives, monkeypatch
+    ):
+        # 4410 would make the old phone reconnect and push out the new one.
+        token_lives(ROOMY_LIFETIME_S)
+        go_online_now = store.go_online
+
+        async def go_online_during_a_takeover(*args):
+            await asyncio.sleep(ROOMY_LIFETIME_S)
+            app.state.driver_connections.register(DRIVER, Connection("newer"))
+            return await go_online_now(*args)
+
+        monkeypatch.setattr(store, "go_online", go_online_during_a_takeover)
+
+        async with connect() as ws:
+            await auth(ws)
+            await send(ws, "go_online")
+
+            assert await expect_close(ws) == 4409
+
+    async def test_expired_driver_leaves_geo_and_returns_with_a_new_token(
+        self, ws_app, redis, store, profile, clock, token_lives
+    ):
+        token_lives(ROOMY_LIFETIME_S)
+        async with connect() as ws:
+            await online_driver(ws, clock)
+            assert await drivers_near(redis) == [DRIVER]
+            assert await expect_close(ws) == 4410
+
+        assert await drivers_near(redis) == []
+        assert (await store.get_state(DRIVER)).status == "available"
+
+        clock.advance(5)
+        token_lives(60)
+        async with connect() as ws:
+            assert (await auth(ws))["status"] == "available"
+            await send_location(ws, clock)
+            await sync(ws)
+            assert await drivers_near(redis) == [DRIVER]
 
 
 # ---------------------------------------------------------------------------

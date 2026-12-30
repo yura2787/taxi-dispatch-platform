@@ -1,11 +1,13 @@
 """WebSocket endpoint of drivers: /rt/ws/driver.
 
 Life of a connection:
-1. accept, then wait WS_AUTH_TIMEOUT_S for {"type": "auth"} (4408 / 4401 / 4403);
+1. accept, then wait WS_AUTH_TIMEOUT_S for {"type": "auth"} (4408 / 4401 / 4410 /
+   4403);
 2. bind the driver to this connection in Redis (driver_connect), then register it,
    which tells an older connection of the same driver to close with 4409;
 3. send state_snapshot, then serve messages until the client leaves, goes idle
-   (4000), floods (1008), sends a too big message (1009) or is superseded (4409);
+   (4000), floods (1008), sends a too big message (1009), is superseded (4409) or its
+   token expires (4410);
 4. on the way out, take the driver out of the GEO sets, if this connection still
    owns them (driver_disconnect).
 
@@ -14,6 +16,7 @@ Every message first passes the size check and the rate limit, then is parsed.
 
 import asyncio
 import logging
+import math
 import uuid
 from typing import NoReturn
 
@@ -47,7 +50,14 @@ from app.schemas.ws import (
 )
 from app.services.drivers import DriverProfile, DriverStore, LocationUpdate, Outcome
 from app.services.locations import Location, LocationFilter, Verdict
-from app.ws.common import SHARED_ERROR_TEXT, WsClose, authenticate, close_socket, receive_raw
+from app.ws.common import (
+    SHARED_ERROR_TEXT,
+    WsClose,
+    authenticate,
+    close_socket,
+    receive_raw,
+    token_deadline,
+)
 from app.ws.limits import RateVerdict, TokenBucket
 from app.ws.manager import Connection, ConnectionRegistry
 
@@ -102,6 +112,7 @@ class DriverSession:
         self._profile: DriverProfile | None = None
         self._connection: Connection | None = None
         self._locations: LocationFilter | None = None
+        self._token_deadline = math.inf
 
     async def run(self) -> None:
         await self._websocket.accept()
@@ -126,6 +137,7 @@ class DriverSession:
         principal = await authenticate(
             self._websocket, self._rate, roles=_ALLOWED_ROLES, parse=parse_message
         )
+        self._token_deadline = token_deadline(principal, self._clock)
 
         driver_id = principal.user_id
         profile = await self._store.get_profile(driver_id)
@@ -156,7 +168,7 @@ class DriverSession:
         superseded = asyncio.create_task(self._connection.wait_superseded())
         try:
             while True:
-                raw = await self._receive_unless_superseded(superseded)
+                raw = await self._next_message(superseded)
                 verdict = self._rate.take()
                 if verdict is RateVerdict.ALLOW:
                     await self._handle(raw)
@@ -167,22 +179,42 @@ class DriverSession:
         finally:
             superseded.cancel()
 
-    async def _receive_unless_superseded(self, superseded: asyncio.Task) -> str | bytes:
-        # A message being handled is never interrupted: a takeover is noticed while
-        # waiting for the next one. If it lands mid-message, the Lua scripts answer
-        # stale_connection anyway.
+    async def _next_message(self, superseded: asyncio.Task) -> str | bytes:
+        """The next message, or WsClose if the connection must end before it comes.
+
+        A message being handled is never interrupted: a takeover and the token's expiry
+        are noticed only here, between messages. If a takeover lands mid-message, the
+        Lua scripts answer stale_connection anyway.
+        """
+        # Also before waiting: with a message always ready, the wait alone would never
+        # end for another reason.
+        remaining = self._token_deadline - asyncio.get_running_loop().time()
+        if self._connection.superseded or remaining <= 0:
+            self._raise_ended()
+
         receive = asyncio.create_task(self._receive())
         done, _ = await asyncio.wait(
             {receive, superseded},
-            timeout=config.WS_IDLE_TIMEOUT_S,
+            timeout=min(config.WS_IDLE_TIMEOUT_S, remaining),
             return_when=asyncio.FIRST_COMPLETED,
         )
+        # A message that has arrived is handled first, even at the very deadline.
         if receive in done:
             return receive.result()
         receive.cancel()
-        if superseded in done:
-            raise WsClose(CloseCode.SUPERSEDED, "a newer connection of this driver opened")
+        if self._connection.superseded or remaining <= config.WS_IDLE_TIMEOUT_S:
+            self._raise_ended()
         raise WsClose(CloseCode.IDLE, "no messages for too long")
+
+    def _raise_ended(self) -> NoReturn:
+        """The connection was taken over or its token expired, or both at once.
+
+        The takeover comes first: on 4410 the client reconnects, and an old connection
+        that did so would push out the newer one.
+        """
+        if self._connection.superseded:
+            raise WsClose(CloseCode.SUPERSEDED, "a newer connection of this driver opened")
+        raise WsClose(CloseCode.TOKEN_EXPIRED, "token expired")
 
     async def _handle(self, raw: str | bytes) -> None:
         try:

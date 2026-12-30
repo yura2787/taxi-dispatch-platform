@@ -107,6 +107,9 @@ class CloseCode(IntEnum):
     AUTH_TIMEOUT = 4408
     # A newer connection of the same user took over.
     SUPERSEDED = 4409
+    # The token is genuine but expired, at the handshake or on an open connection: the
+    # client gets a fresh one and reconnects. Not 4401, which means a new login.
+    TOKEN_EXPIRED = 4410
     POLICY_VIOLATION = 1008
     MESSAGE_TOO_BIG = 1009
     INTERNAL_ERROR = 1011

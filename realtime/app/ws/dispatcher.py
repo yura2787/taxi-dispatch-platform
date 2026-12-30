@@ -4,7 +4,7 @@ Not the dispatcher process (app.dispatcher): this is the map page of a dispatche
 or an admin.
 
 Life of a connection:
-1. accept, then wait WS_AUTH_TIMEOUT_S for {"type": "auth"} (4408 / 4401 / 4403 for a
+1. accept, then wait WS_AUTH_TIMEOUT_S for {"type": "auth"} (4408 / 4401 / 4410 / 4403 for a
    role other than dispatcher and admin);
 2. subscribe to the snapshot broadcaster (1013 above DISPATCHER_MAX_CONNECTIONS); the
    first dispatcher_snapshot comes at once, from the broadcaster;
