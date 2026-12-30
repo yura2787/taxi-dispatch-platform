@@ -21,11 +21,9 @@ from starlette.websockets import WebSocketDisconnect as StarletteWebSocketDiscon
 from starlette.websockets import WebSocketState
 
 from app import config, redis_keys
-from app.auth import Principal, Role
 from app.main import app
 from app.schemas.ws import CloseCode
 from app.services.drivers import DriverStore
-from app.ws import common
 from app.ws.driver import DriverSession
 from app.ws.manager import Connection, ConnectionRegistry
 from tests.factories import make_driver_profile
@@ -713,28 +711,6 @@ class TestLimits:
 # ---------------------------------------------------------------------------
 # The token's expiry
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def token_lives(monkeypatch, clock):
-    """Make every token that of DRIVER, expiring this many seconds from now.
-
-    A stand-in for JwtAuthenticator, which reads the real clock and not FakeClock; it
-    has its own tests (test_auth.py).
-    """
-
-    def set_lifetime(seconds: float) -> None:
-        principal = Principal(
-            user_id=DRIVER, role=Role.DRIVER, expires_at_ms=clock.now_ms() + round(seconds * 1000)
-        )
-
-        class ExpiringTokens:
-            def authenticate(self, token: str) -> Principal:
-                return principal
-
-        monkeypatch.setattr(common, "get_authenticator", ExpiringTokens)
-
-    return set_lifetime
 
 
 class TestTokenExpiry:

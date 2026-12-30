@@ -4,13 +4,13 @@ Not the dispatcher process (app.dispatcher): this is the map page of a dispatche
 or an admin.
 
 Life of a connection:
-1. accept, then wait WS_AUTH_TIMEOUT_S for {"type": "auth"} (4408 / 4401 / 4410 / 4403 for a
-   role other than dispatcher and admin);
+1. accept, then wait WS_AUTH_TIMEOUT_S for {"type": "auth"} (4408 / 4401 / 4410 /
+   4403 for a role other than dispatcher and admin);
 2. subscribe to the snapshot broadcaster (1013 above DISPATCHER_MAX_CONNECTIONS); the
    first dispatcher_snapshot comes at once, from the broadcaster;
 3. send every snapshot the slot hands out and answer ping, until the client leaves,
-   goes idle (4000), floods (1008), sends a too big message (1009) or does not take
-   what is sent within DISPATCHER_SEND_TIMEOUT_S (1013);
+   goes idle (4000), floods (1008), sends a too big message (1009), does not take what
+   is sent within DISPATCHER_SEND_TIMEOUT_S (1013) or its token expires (4410);
 4. on the way out, unsubscribe.
 
 A slow page never slows the others: the broadcaster only fills its slot (the latest
@@ -22,6 +22,7 @@ nothing in Redis; it only watches.
 
 import asyncio
 import logging
+import math
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -40,7 +41,14 @@ from app.schemas.ws import (
     PongMessage,
 )
 from app.ws.broadcaster import SnapshotBroadcaster, SnapshotSlot, TooManySubscribers
-from app.ws.common import SHARED_ERROR_TEXT, WsClose, authenticate, close_socket, receive_raw
+from app.ws.common import (
+    SHARED_ERROR_TEXT,
+    WsClose,
+    authenticate,
+    close_socket,
+    receive_raw,
+    token_deadline,
+)
 from app.ws.limits import RateVerdict, TokenBucket
 
 logger = logging.getLogger(__name__)
@@ -63,12 +71,14 @@ class DispatcherSession:
     def __init__(self, websocket: WebSocket, broadcaster: SnapshotBroadcaster, clock: Clock):
         self._websocket = websocket
         self._broadcaster = broadcaster
+        self._clock = clock
         self._rate = TokenBucket(clock)
         self._role = "unknown"
         # Set by a successful handshake.
         self._user_id = 0
         self._counted = False
         self._slot: SnapshotSlot | None = None
+        self._token_deadline = math.inf
 
     @property
     def _who(self) -> str:
@@ -99,6 +109,7 @@ class DispatcherSession:
         principal = await authenticate(
             self._websocket, self._rate, roles=_ALLOWED_ROLES, parse=parse_dispatcher_message
         )
+        self._token_deadline = token_deadline(principal, self._clock)
         self._user_id = principal.user_id
         self._role = principal.role
         WS_CONNECTIONS.labels(self._role).inc()
@@ -125,9 +136,13 @@ class DispatcherSession:
         deadline is absolute and moves only with the client's messages: snapshots wake
         the session every interval, and a timeout restarted on each wake-up would never
         fire.
+
+        The order after a wake-up matters: first the message that has arrived, then the
+        deadlines, only then the snapshot. Once the token has expired, the page gets no
+        more positions of drivers.
         """
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + config.WS_IDLE_TIMEOUT_S
+        idle_deadline = loop.time() + config.WS_IDLE_TIMEOUT_S
         receive: asyncio.Task[str | bytes] | None = None
         snapshot: asyncio.Task[str] | None = None
         try:
@@ -136,18 +151,23 @@ class DispatcherSession:
                     receive = asyncio.create_task(receive_raw(self._websocket))
                 if snapshot is None:
                     snapshot = asyncio.create_task(slot.wait())
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise WsClose(CloseCode.IDLE, "no messages for too long")
+                remaining = min(idle_deadline, self._token_deadline) - loop.time()
                 done, _ = await asyncio.wait(
-                    {receive, snapshot}, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
+                    {receive, snapshot},
+                    timeout=max(remaining, 0),
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
                 if receive in done:
                     # Raises WebSocketDisconnect (the page closed) or WsClose (1009).
                     raw = receive.result()
                     receive = None
-                    deadline = loop.time() + config.WS_IDLE_TIMEOUT_S
+                    idle_deadline = loop.time() + config.WS_IDLE_TIMEOUT_S
                     await self._on_message(raw)
+                now = loop.time()
+                if now >= self._token_deadline:
+                    raise WsClose(CloseCode.TOKEN_EXPIRED, "token expired")
+                if now >= idle_deadline:
+                    raise WsClose(CloseCode.IDLE, "no messages for too long")
                 if snapshot in done:
                     text = snapshot.result()
                     snapshot = None

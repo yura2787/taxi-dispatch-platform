@@ -1,6 +1,6 @@
 """Dispatcher map endpoint end to end, through httpx-ws and a real Redis: the
 handshake and its close codes, snapshots, several tabs and their limit, messages,
-limits, the idle timeout, metrics, and that a watching page changes nothing.
+limits, the idle timeout, the token's expiry, metrics, and that a watching page changes nothing.
 
 The app runs in-process; the lifespan does not run under the test transport, so the
 broadcaster sits in app.state without its loop and tests tick it themselves. A few
@@ -24,6 +24,7 @@ from starlette.websockets import WebSocketDisconnect as StarletteWebSocketDiscon
 from starlette.websockets import WebSocketState
 
 from app import config
+from app.auth import Role
 from app.main import app
 from app.services.drivers import DriverStore, LocationUpdate, Outcome
 from app.services.locations import AcceptedPoint
@@ -41,6 +42,8 @@ MAP_ROLES = ("dispatcher", "admin")
 # ~3 km north of the centre.
 NORTH = (48.3191, 25.9358)
 SHORT_TIMEOUT_S = 0.05
+# A token's life with room for the handshake and a message even on a slow machine.
+ROOMY_LIFETIME_S = 0.5
 
 
 @pytest.fixture(autouse=True)
@@ -510,6 +513,67 @@ class TestLimits:
 
 
 # ---------------------------------------------------------------------------
+# The token's expiry
+# ---------------------------------------------------------------------------
+
+
+class TestTokenExpiry:
+    @pytest.mark.parametrize("role", [Role.DISPATCHER, Role.ADMIN])
+    async def test_silent_page_closes_with_4410_counted_and_logged_with_its_role(
+        self, ws_app, broadcaster, token_lives, role, caplog
+    ):
+        caplog.set_level(logging.INFO)
+        before = sample("ws_closes_total", role=role, code="4410")
+        token_lives(SHORT_TIMEOUT_S, role=role)
+
+        async with connect() as ws:
+            await send(ws, "auth", token=TOKEN)
+
+            assert await expect_close(ws) == 4410
+
+        assert sample("ws_closes_total", role=role, code="4410") == before + 1
+        assert f"with 4410 ({role} 1): token expired" in caplog.text
+
+    async def test_snapshots_and_messages_do_not_put_the_expiry_off(
+        self, ws_app, snapshot_loop, token_lives, monkeypatch
+    ):
+        monkeypatch.setattr(config, "DISPATCHER_SNAPSHOT_INTERVAL_S", SHORT_TIMEOUT_S / 5)
+        token_lives(ROOMY_LIFETIME_S, role=Role.DISPATCHER)
+        types = []
+
+        async def ping_forever(ws) -> None:
+            # About 5 pings in the token's life: within the WS_MSG_BURST of 10.
+            while True:
+                await asyncio.sleep(ROOMY_LIFETIME_S / 5)
+                await send(ws, "ping")
+
+        async with connect() as ws:
+            await send(ws, "auth", token=TOKEN)
+            pings = asyncio.create_task(ping_forever(ws))
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                while True:
+                    types.append((await receive(ws))["type"])
+            pings.cancel()
+            # It may also have failed on the closed socket.
+            await asyncio.gather(pings, return_exceptions=True)
+
+        assert exc_info.value.code == 4410
+        assert types.count("dispatcher_snapshot") >= 2
+        assert types.count("pong") >= 2
+
+    async def test_idle_timeout_before_the_expiry_closes_with_4000(
+        self, ws_app, broadcaster, token_lives, monkeypatch
+    ):
+        monkeypatch.setattr(config, "WS_IDLE_TIMEOUT_S", SHORT_TIMEOUT_S)
+        token_lives(60, role=Role.DISPATCHER)
+
+        async with connect() as ws:
+            await auth(ws, broadcaster)
+
+            assert await expect_close(ws) == 4000
+
+
+# ---------------------------------------------------------------------------
 # Metrics
 # ---------------------------------------------------------------------------
 
@@ -651,6 +715,29 @@ class TestSessionEnds:
         assert sample("ws_closes_total", role="admin", code="1011") == before + 1
         assert "Dispatcher map session of admin 1 failed" in caplog.text
         assert broadcaster.subscribers == 0
+
+    async def test_no_snapshot_is_sent_once_the_token_has_expired(
+        self, broadcaster, clock, token_lives
+    ):
+        # A ping and a snapshot are ready at once, and the token expires while the pong
+        # is being sent: the snapshot must not follow it.
+        token_lives(ROOMY_LIFETIME_S, role=Role.DISPATCHER)
+        other_page = broadcaster.subscribe()  # keeps the snapshot for the next page
+        assert await broadcaster.tick()
+        gate = asyncio.Event()
+        ping = json.dumps({"type": "ping", "data": {}})
+        socket = SnapshotSocket(frames=(ping,), send_gate=gate)
+        session = asyncio.create_task(DispatcherSession(socket, broadcaster, clock).run())
+
+        await until(lambda: socket.sends == 1)
+        await asyncio.sleep(ROOMY_LIFETIME_S)
+        gate.set()
+        async with asyncio.timeout(1):
+            await session
+
+        assert [json.loads(text)["type"] for text in socket.sent] == ["pong"]
+        assert socket.closed_with == 4410
+        broadcaster.unsubscribe(other_page)
 
 
 @pytest.fixture

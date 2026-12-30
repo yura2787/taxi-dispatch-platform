@@ -2,8 +2,8 @@
 Service-wide test fixtures.
 
 Only universal fixtures live here: an HTTP client for the app, a real Redis, a
-controllable clock, a config read again from the environment and the key that signs
-access tokens.
+controllable clock, a config read again from the environment, the key that signs access
+tokens and a token that expires when the test says.
 Domain fixtures (drivers, offers, ...) belong in the test module that needs them,
 or in a ``conftest.py`` of a test subpackage once there is one.
 
@@ -19,8 +19,10 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from redis.asyncio import Redis
 
 from app import config
+from app.auth import Principal, Role
 from app.clock import Clock
 from app.main import app
+from app.ws import common
 
 
 class FakeClock(Clock):
@@ -60,6 +62,28 @@ def jwt_private_key() -> rsa.RSAPrivateKey:
     """The key that signs the access tokens of the tests, new on every run: the dev key
     in keys/ is never used. One for the whole run, as making a key is slow."""
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+@pytest.fixture
+def token_lives(monkeypatch, clock):
+    """Call it to make every token that of user 1, expiring this many seconds from now.
+
+    A stand-in for JwtAuthenticator, which reads the real clock and not FakeClock; it
+    has its own tests (test_auth.py).
+    """
+
+    def set_lifetime(seconds: float, *, role: Role = Role.DRIVER) -> None:
+        principal = Principal(
+            user_id=1, role=role, expires_at_ms=clock.now_ms() + round(seconds * 1000)
+        )
+
+        class ExpiringTokens:
+            def authenticate(self, token: str) -> Principal:
+                return principal
+
+        monkeypatch.setattr(common, "get_authenticator", ExpiringTokens)
+
+    return set_lifetime
 
 
 @pytest.fixture
