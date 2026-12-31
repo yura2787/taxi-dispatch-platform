@@ -14,7 +14,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import httpx
@@ -38,6 +38,7 @@ from app.ws.manager import ConnectionRegistry
 from tests.factories import CENTRE, NOW_MS, make_access_token, make_live_driver
 from tests.invariants import assert_driver_invariants
 from tests.redis_spy import READ_COMMANDS, spy_on
+from tests.waiting import tasks_left_since, until
 
 TOKEN = "dev:admin:1"
 MAP_ROLES = ("dispatcher", "admin")
@@ -87,12 +88,6 @@ async def ws_app(redis, store, clock, broadcaster, monkeypatch) -> AsyncIterator
     await assert_driver_invariants(redis)
 
 
-def tasks_left_since(tasks: set[asyncio.Task]) -> list[asyncio.Task]:
-    """Tasks started since `tasks` that are still running (e.g. a session's receive)."""
-    current = asyncio.current_task()
-    return [task for task in asyncio.all_tasks() - tasks if task is not current]
-
-
 @pytest.fixture
 async def lets_go_of_everything(broadcaster) -> AsyncIterator[None]:
     """For sessions on stand-in sockets: at the end, nothing subscribed, counted or
@@ -134,13 +129,6 @@ async def receive(ws) -> dict:
 
 async def send(ws, message_type: str, **data) -> None:
     await ws.send_json({"type": message_type, "data": data})
-
-
-async def until(condition: Callable[[], bool]) -> None:
-    """Yield to the event loop until the condition holds (or fail after 1 s)."""
-    async with asyncio.timeout(1):
-        while not condition():
-            await asyncio.sleep(0)
 
 
 async def auth(ws, broadcaster: SnapshotBroadcaster, *, token: str = TOKEN, pages: int = 1) -> None:

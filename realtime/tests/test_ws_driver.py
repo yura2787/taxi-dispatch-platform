@@ -5,7 +5,8 @@ that stops reading and metrics.
 
 The app runs in-process, in the test's event loop. Time that the checks depend on
 comes from FakeClock; only the WebSocket timeouts are real, shortened to 0.05 s.
-After every test the driver invariants (tests/invariants.py) must hold.
+After every test the driver invariants (tests/invariants.py) must hold, and no task of a
+connection may be left running.
 """
 
 import asyncio
@@ -33,6 +34,7 @@ from app.ws.driver import DriverSession
 from app.ws.manager import Connection, ConnectionRegistry
 from tests.factories import make_access_token, make_driver_profile
 from tests.invariants import assert_driver_invariants
+from tests.waiting import tasks_left_since, until
 
 DRIVER = 1
 TOKEN = "dev:driver:1"
@@ -58,7 +60,8 @@ def store(redis) -> DriverStore:
 @pytest.fixture
 async def ws_app(redis, store, clock, monkeypatch) -> AsyncIterator[None]:
     """The app with its dependencies in app.state; the lifespan that would create them
-    does not run under the test transport. Checks the invariants at the end."""
+    does not run under the test transport. At the end: no task of a connection still
+    running, and the driver invariants hold."""
     dependencies = {
         "redis": redis,
         "drivers": store,
@@ -67,7 +70,9 @@ async def ws_app(redis, store, clock, monkeypatch) -> AsyncIterator[None]:
     }
     for name, value in dependencies.items():
         monkeypatch.setattr(app.state, name, value, raising=False)
+    tasks = asyncio.all_tasks()
     yield
+    await until(lambda: not tasks_left_since(tasks))
     await assert_driver_invariants(redis)
 
 
@@ -393,6 +398,29 @@ class TestConnectionLifecycle:
             await send_location(second, clock)
             await sync(second)
             assert await drivers_near(redis) == [DRIVER]
+
+    async def test_messages_already_waiting_at_a_takeover_are_not_handled(
+        self, ws_app, store, profile, monkeypatch
+    ):
+        go_online_now = store.go_online
+
+        async def go_online_during_a_takeover(*args):
+            app.state.driver_connections.register(DRIVER, Connection("newer"))
+            return await go_online_now(*args)
+
+        monkeypatch.setattr(store, "go_online", go_online_during_a_takeover)
+
+        async with connect() as ws:
+            await auth(ws)
+            await send(ws, "go_online")
+            # Already waiting when go_online is done.
+            for _ in range(3):
+                await send(ws, "ping")
+
+            assert (await receive(ws))["data"]["status"] == "available"
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                await receive(ws)  # no pong
+        assert exc_info.value.code == 4409
 
     async def test_disconnect_leaves_geo_but_keeps_the_driver_available(
         self, ws_app, redis, store, profile, clock
@@ -1002,6 +1030,76 @@ class TestRedisFailures:
 
         assert open_driver_connections() == before
         assert "disconnect not recorded" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# A client that says nothing
+# ---------------------------------------------------------------------------
+
+
+class SilentSocket:
+    """A driver on a stand-in socket: authenticates, then says nothing. Nothing ever
+    arrives, not even a disconnect, so a receive left waiting would wait forever."""
+
+    application_state = WebSocketState.CONNECTED
+    client_state = WebSocketState.CONNECTED
+
+    def __init__(self):
+        self._frames = [json.dumps({"type": "auth", "data": {"token": TOKEN}})]
+        self._never = asyncio.Event()
+        self.waiting = asyncio.Event()
+        self.closed_with: int | None = None
+
+    async def accept(self) -> None:
+        pass
+
+    async def receive(self) -> dict:
+        if not self._frames:
+            self.waiting.set()
+            await self._never.wait()
+        return {"type": "websocket.receive", "text": self._frames.pop(0)}
+
+    async def send_text(self, text: str) -> None:
+        pass
+
+    async def close(self, code: int, reason: str) -> None:
+        self.closed_with = code
+
+
+@pytest.mark.usefixtures("ws_app", "profile")
+class TestTasksOfAConnection:
+    """However a connection ends while waiting for a message, its receive and its wait
+    for a takeover end with it."""
+
+    async def run_session(self, store, clock, *, taken_over: bool = False) -> int | None:
+        """Serve a silent driver until the session ends; returns the close code."""
+        registry = app.state.driver_connections
+        # Kept until the check: a task left waiting on something that nobody else holds
+        # could be garbage collected first, and go unnoticed.
+        socket = SilentSocket()
+        session = DriverSession(socket, store, registry, clock)
+        tasks = asyncio.all_tasks()
+        run = asyncio.create_task(session.run())
+        async with asyncio.timeout(2):
+            if taken_over:
+                await socket.waiting.wait()
+                registry.register(DRIVER, Connection("newer"))
+            await run
+        await until(lambda: not tasks_left_since(tasks))
+        return socket.closed_with
+
+    async def test_end_after_an_idle_timeout(self, store, clock, monkeypatch):
+        monkeypatch.setattr(config, "WS_IDLE_TIMEOUT_S", SHORT_TIMEOUT_S)
+
+        assert await self.run_session(store, clock) == 4000
+
+    async def test_end_when_the_token_expires(self, store, clock, token_lives):
+        token_lives(ROOMY_LIFETIME_S)
+
+        assert await self.run_session(store, clock) == 4410
+
+    async def test_end_after_a_takeover(self, store, clock):
+        assert await self.run_session(store, clock, taken_over=True) == 4409
 
 
 # ---------------------------------------------------------------------------
