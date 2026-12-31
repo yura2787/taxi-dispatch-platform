@@ -104,6 +104,22 @@ WS_RATE_LIMIT_CLOSE_AFTER = 20
 # become a flood itself.
 WS_RATE_LIMIT_ERROR_INTERVAL_S = 1.0
 
+# A second bucket below the app, for frames of every type (app/ws/protocol.py): pings and
+# continuation frames never reach the bucket above. A sane client sends about one frame
+# per second. The burst leaves room for WS_MSG_BURST + WS_RATE_LIMIT_CLOSE_AFTER quick
+# messages, so a merely broken client is still told why (1008); one that sends more frames
+# than this is cut off without a close frame.
+WS_FRAME_RATE_PER_S = 10
+WS_FRAME_BURST = 64
+
+# Bytes parsed at a time, i.e. what a flood can cost before it is noticed: at most 85
+# frames, as the smallest frame of a client is 6 bytes.
+WS_PARSE_SLICE_BYTES = 512
+
+# At most one log line about dropped connections per this interval: an attacker
+# reconnects faster than anyone reads. ws_frame_floods_total counts them all.
+WS_FRAME_FLOOD_LOG_INTERVAL_S = 10
+
 
 # --- Driver locations ---
 class BoundingBox(NamedTuple):

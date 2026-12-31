@@ -28,6 +28,12 @@ WS_CLOSES = Counter(
     ["role", "code"],
 )
 
+WS_FRAME_FLOODS = Counter(
+    "ws_frame_floods_total",
+    "WebSocket connections dropped without a close frame for sending too many frames; "
+    "not in ws_closes_total.",
+)
+
 
 class LocationResult(StrEnum):
     ACCEPTED = "accepted"
