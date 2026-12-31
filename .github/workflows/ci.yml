@@ -267,6 +267,28 @@ jobs:
               if extensions is not None:
                   raise SystemExit(f"{host} accepted WebSocket compression")
           EOF
+      # The same for --ws: without it, ten clients that never authenticated can stop
+      # realtime with pings (see realtime/app/ws/protocol.py), and nothing else fails.
+      # The auth timeout closes the connection too, 5 s later and with a close frame.
+      - name: Check that realtime cuts off a flood of WebSocket frames
+        run: |
+          docker compose exec -T realtime python - <<'EOF'
+          from websockets.exceptions import ConnectionClosed
+          from websockets.sync.client import connect
+
+          ping = bytes([0x89, 0x80, 0, 0, 0, 0])  # masked, empty
+          for host in ("nginx", "localhost:8001"):
+              with connect(f"ws://{host}/rt/ws/driver", compression=None) as ws:
+                  ws.socket.sendall(ping * 1000)
+                  try:
+                      ws.recv(timeout=10)
+                  except ConnectionClosed as closed:
+                      print(f"{host}: {closed}")
+                      if closed.rcvd is not None:
+                          raise SystemExit(f"{host} let the flood through")
+                  else:
+                      raise SystemExit(f"{host} answered a flood with a message")
+          EOF
       # --wait only knows the dispatcher is running; ask its metrics that it serves
       # (it may still be starting up, so a few tries, as for realtime above).
       - name: Check that the dispatcher (the reaper) is alive
