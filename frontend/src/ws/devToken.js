@@ -16,6 +16,7 @@
 
 /** The token for the realtime sockets, or null when there is none. */
 export function getToken() {
-  // Admin 1: the dispatcher map is for admins only (4403 for any other role).
+  // Admin 1: the dispatcher map is for dispatchers and admins (4403 for any
+  // other role).
   return import.meta.env.DEV ? 'dev:admin:1' : null;
 }
