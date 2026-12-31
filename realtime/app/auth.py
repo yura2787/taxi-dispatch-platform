@@ -132,13 +132,8 @@ def _principal(claims: dict) -> Principal:
     all the rest is right, the expiry."""
     if claims["token_type"] != "access":
         raise AuthError("not an access token")
-    # type(), not isinstance: True is an int too. The upper bound is that of a 64-bit id.
-    user_id = claims["user_id"]
-    if type(user_id) is not int or not 0 < user_id < 2**63:
-        raise AuthError("the user_id claim is not a positive 64-bit integer")
-    exp = claims["exp"]
-    if type(exp) is not int:
-        raise AuthError("the exp claim is not an integer")
+    user_id = _positive_int64(claims, "user_id")
+    exp = _positive_int64(claims, "exp")
     role = claims["role"]
     if not isinstance(role, str) or role not in Role:
         raise AuthError("unknown role in the role claim")
@@ -146,6 +141,16 @@ def _principal(claims: dict) -> Principal:
     if expires_at_ms <= time.time() * 1000:
         raise TokenExpired("the token has expired")
     return Principal(user_id=user_id, role=Role(role), expires_at_ms=expires_at_ms)
+
+
+def _positive_int64(claims: dict, name: str) -> int:
+    """The claim, if it fits a 64-bit id or time: JSON puts no limit on an integer, and
+    one too large for a float would fail later, when the deadline is computed."""
+    value = claims[name]
+    # type(), not isinstance: True is an int too.
+    if type(value) is not int or not 0 < value < 2**63:
+        raise AuthError(f"the {name} claim is not a positive 64-bit integer")
+    return value
 
 
 # The check of Django's tokens. None until startup: the keys are not read at import. Kept

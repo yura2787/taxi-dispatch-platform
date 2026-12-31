@@ -363,8 +363,9 @@ class TestDjangoTokens:
             ({"expires_in_s": -60}, 4410),
             ({"token_type": "refresh"}, 4401),
             ({"token_type": "refresh", "expires_in_s": -60}, 4401),
+            ({"exp": 10**400}, 4401),
         ],
-        ids=["expired", "refresh token", "expired refresh token"],
+        ids=["expired", "refresh token", "expired refresh token", "exp out of range"],
     )
     async def test_unusable_token_closes_the_page(self, ws_app, jwt_private_key, claims, code):
         async with connect() as ws:

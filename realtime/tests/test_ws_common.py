@@ -267,6 +267,12 @@ class TestTokenDeadline:
         now = asyncio.get_running_loop().time()
         assert deadline - now == pytest.approx(90.5, abs=1)
 
+    async def test_largest_expiry_has_a_deadline(self, clock):
+        # The largest exp that JwtAuthenticator accepts, the leeway included.
+        principal = Principal(user_id=7, role=Role.ADMIN, expires_at_ms=(2**63 - 1 + 10) * 1000)
+
+        assert math.isfinite(token_deadline(principal, clock))
+
     async def test_token_without_expiry_has_no_deadline(self, clock):
         assert token_deadline(Principal(user_id=7, role=Role.ADMIN), clock) == math.inf
 

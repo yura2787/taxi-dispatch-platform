@@ -344,9 +344,24 @@ class TestJwtClaims:
 
         assert_invalid(authenticator, token, "unknown role")
 
+    def test_largest_exp_is_accepted(self, authenticator, jwt_private_key):
+        token = make_access_token(jwt_private_key, exp=2**63 - 1)
+
+        assert authenticator.authenticate(token).expires_at_ms == (2**63 - 1 + 10) * 1000
+
     @pytest.mark.parametrize("make_exp", [str, float], ids=["string", "fraction"])
     def test_exp_that_is_not_an_integer_is_refused(self, authenticator, jwt_private_key, make_exp):
         token = make_access_token(jwt_private_key, exp=make_exp(int(time.time()) + 900))
+
+        assert_invalid(authenticator, token, "exp claim")
+
+    @pytest.mark.parametrize(
+        "exp", [0, -1, 2**63, 10**400], ids=["zero", "negative", "over 64 bits", "over a float"]
+    )
+    def test_exp_that_is_not_a_positive_64_bit_integer_is_refused(
+        self, authenticator, jwt_private_key, exp
+    ):
+        token = make_access_token(jwt_private_key, exp=exp)
 
         assert_invalid(authenticator, token, "exp claim")
 
