@@ -93,7 +93,7 @@ def make_access_token(
 
     `kid` defaults to that of the key; `headers` and `claims` add to or replace the
     usual ones, a header of None is left out, and so are the claims in `without`. Times
-    are real, not FakeClock's: PyJWT reads the system clock.
+    are real, not FakeClock's: the check of a token reads the system clock.
     """
     now = int(time.time())
     payload = {

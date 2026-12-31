@@ -224,7 +224,7 @@ class TestRenewedPrincipal:
             ({"user_id": 8}, "a token of another user or role"),
             ({"role": "dispatcher"}, "a token of another user or role"),
             ({"token_type": "refresh"}, "not an access token"),
-            ({"expires_in_s": -60}, "Signature has expired"),
+            ({"expires_in_s": -60}, "the token has expired"),
         ],
         ids=["another user", "another role", "refresh token", "expired"],
     )

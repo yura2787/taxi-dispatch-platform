@@ -333,8 +333,12 @@ class TestDjangoTokens:
 
     @pytest.mark.parametrize(
         ("claims", "code"),
-        [({"expires_in_s": -60}, 4410), ({"token_type": "refresh"}, 4401)],
-        ids=["expired", "refresh token"],
+        [
+            ({"expires_in_s": -60}, 4410),
+            ({"token_type": "refresh"}, 4401),
+            ({"token_type": "refresh", "expires_in_s": -60}, 4401),
+        ],
+        ids=["expired", "refresh token", "expired refresh token"],
     )
     async def test_unusable_token_closes_the_connection(
         self, ws_app, profile, jwt_private_key, claims, code

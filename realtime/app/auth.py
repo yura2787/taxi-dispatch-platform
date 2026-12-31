@@ -10,6 +10,7 @@ No error text here may contain a token or a part of one: the texts go to the log
 
 import logging
 import re
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -44,8 +45,8 @@ class AuthError(Exception):
 
 
 class TokenExpired(AuthError):
-    """The token was signed by us, but its time is over: the client needs a fresh one, not
-    a new login."""
+    """An access token of ours that is wrong only in that its time is over: the client
+    needs a fresh one, not a new login."""
 
 
 class Authenticator(Protocol):
@@ -103,12 +104,10 @@ class JwtAuthenticator:
                 issuer=config.JWT_ISSUER,
                 audience=config.JWT_AUDIENCE,
                 leeway=config.JWT_LEEWAY_S,
-                options={"require": list(_REQUIRED_CLAIMS)},
+                # The expiry is checked last, by _principal: PyJWT checks it before iss
+                # and aud, and would report a token that is no good at all as expired.
+                options={"require": list(_REQUIRED_CLAIMS), "verify_exp": False},
             )
-        except jwt.ExpiredSignatureError as exc:
-            # Raised after the signature check, so we did sign the token, but before the
-            # checks of the other claims: an expired refresh token ends up here too.
-            raise TokenExpired(str(exc)) from None
         except jwt.InvalidTokenError as exc:
             raise AuthError(str(exc)) from None
         return _principal(claims)
@@ -129,23 +128,24 @@ class JwtAuthenticator:
 
 
 def _principal(claims: dict) -> Principal:
-    """What PyJWT does not check: the kind of token and the types of our own claims."""
+    """What PyJWT does not check: the kind of token, the types of our own claims and, once
+    all the rest is right, the expiry."""
     if claims["token_type"] != "access":
         raise AuthError("not an access token")
     # type(), not isinstance: True is an int too. The upper bound is that of a 64-bit id.
     user_id = claims["user_id"]
     if type(user_id) is not int or not 0 < user_id < 2**63:
         raise AuthError("the user_id claim is not a positive 64-bit integer")
-    # PyJWT also takes a number in a string or a fraction.
     exp = claims["exp"]
     if type(exp) is not int:
         raise AuthError("the exp claim is not an integer")
     role = claims["role"]
     if not isinstance(role, str) or role not in Role:
         raise AuthError("unknown role in the role claim")
-    return Principal(
-        user_id=user_id, role=Role(role), expires_at_ms=(exp + config.JWT_LEEWAY_S) * 1000
-    )
+    expires_at_ms = (exp + config.JWT_LEEWAY_S) * 1000
+    if expires_at_ms <= time.time() * 1000:
+        raise TokenExpired("the token has expired")
+    return Principal(user_id=user_id, role=Role(role), expires_at_ms=expires_at_ms)
 
 
 # The check of Django's tokens. None until startup: the keys are not read at import. Kept

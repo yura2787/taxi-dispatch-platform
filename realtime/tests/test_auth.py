@@ -2,7 +2,7 @@
 check of Django's access tokens (the signature and its key, every claim, the lifetime),
 and which of the two checks a token gets.
 
-Tokens are checked against the real clock (PyJWT reads it), so the times in the tests
+Tokens are checked against the real clock, not FakeClock, so the times in the tests
 are seconds away from a limit, never at it.
 """
 
@@ -372,6 +372,24 @@ class TestJwtLifetime:
         token = make_access_token(other_key, kid=kid, expires_in_s=-15)
 
         assert_invalid(authenticator, token, "Signature verification failed")
+
+    @pytest.mark.parametrize(
+        ("claim", "value", "reason"),
+        [
+            ("token_type", "refresh", "not an access token"),
+            ("iss", "someone-else", "Invalid issuer"),
+            ("aud", "another-service", "Audience doesn't match"),
+            ("user_id", "42", "user_id claim"),
+            ("role", "root", "unknown role"),
+        ],
+    )
+    def test_expired_token_that_is_wrong_in_another_way_is_invalid_not_expired(
+        self, authenticator, jwt_private_key, claim, value, reason
+    ):
+        # A fresh token of the same kind would be refused too: no use in a refresh.
+        token = make_access_token(jwt_private_key, expires_in_s=-15, **{claim: value})
+
+        assert_invalid(authenticator, token, reason)
 
     def test_token_issued_by_a_clock_slightly_ahead_is_accepted(
         self, authenticator, jwt_private_key
