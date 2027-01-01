@@ -1,6 +1,7 @@
 """Dispatcher map endpoint end to end, through httpx-ws and a real Redis: the
-handshake and its close codes, snapshots, several tabs and their limit, messages,
-limits, the idle timeout, metrics, and that a watching admin changes nothing.
+handshake and its close codes, real access tokens, snapshots, several tabs and their
+limit, messages, limits, the idle timeout, the token's expiry and renewal, metrics, and
+that a watching page changes nothing.
 
 The app runs in-process; the lifespan does not run under the test transport, so the
 broadcaster sits in app.state without its loop and tests tick it themselves. A few
@@ -11,7 +12,9 @@ invariants must hold.
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+import logging
+import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import httpx
@@ -23,6 +26,7 @@ from starlette.websockets import WebSocketDisconnect as StarletteWebSocketDiscon
 from starlette.websockets import WebSocketState
 
 from app import config
+from app.auth import Role
 from app.main import app
 from app.services.drivers import DriverStore, LocationUpdate, Outcome
 from app.services.locations import AcceptedPoint
@@ -31,14 +35,18 @@ from app.ws.broadcaster import SnapshotBroadcaster
 from app.ws.common import receive_raw
 from app.ws.dispatcher import DispatcherSession
 from app.ws.manager import ConnectionRegistry
-from tests.factories import CENTRE, NOW_MS, make_live_driver
+from tests.factories import CENTRE, NOW_MS, make_access_token, make_live_driver
 from tests.invariants import assert_driver_invariants
 from tests.redis_spy import READ_COMMANDS, spy_on
+from tests.waiting import tasks_left_since, until
 
 TOKEN = "dev:admin:1"
+MAP_ROLES = ("dispatcher", "admin")
 # ~3 km north of the centre.
 NORTH = (48.3191, 25.9358)
 SHORT_TIMEOUT_S = 0.05
+# A token's life with room for the handshake and a message even on a slow machine.
+ROOMY_LIFETIME_S = 0.5
 
 
 @pytest.fixture(autouse=True)
@@ -70,31 +78,25 @@ async def ws_app(redis, store, clock, broadcaster, monkeypatch) -> AsyncIterator
     }
     for name, value in dependencies.items():
         monkeypatch.setattr(app.state, name, value, raising=False)
-    connections = open_admin_connections()
+    connections = open_pages()
     tasks = asyncio.all_tasks()
     yield
     # Whatever closed the page (the client, any close code), it let go of everything.
     await until(lambda: broadcaster.subscribers == 0)
-    await until(lambda: open_admin_connections() == connections)
+    await until(lambda: open_pages() == connections)
     await until(lambda: not tasks_left_since(tasks))
     await assert_driver_invariants(redis)
-
-
-def tasks_left_since(tasks: set[asyncio.Task]) -> list[asyncio.Task]:
-    """Tasks started since `tasks` that are still running (e.g. a session's receive)."""
-    current = asyncio.current_task()
-    return [task for task in asyncio.all_tasks() - tasks if task is not current]
 
 
 @pytest.fixture
 async def lets_go_of_everything(broadcaster) -> AsyncIterator[None]:
     """For sessions on stand-in sockets: at the end, nothing subscribed, counted or
     still running."""
-    connections = open_admin_connections()
+    connections = open_pages()
     tasks = asyncio.all_tasks()
     yield
     await until(lambda: broadcaster.subscribers == 0)
-    await until(lambda: open_admin_connections() == connections)
+    await until(lambda: open_pages() == connections)
     await until(lambda: not tasks_left_since(tasks))
 
 
@@ -129,16 +131,9 @@ async def send(ws, message_type: str, **data) -> None:
     await ws.send_json({"type": message_type, "data": data})
 
 
-async def until(condition: Callable[[], bool]) -> None:
-    """Yield to the event loop until the condition holds (or fail after 1 s)."""
-    async with asyncio.timeout(1):
-        while not condition():
-            await asyncio.sleep(0)
-
-
-async def auth(ws, broadcaster: SnapshotBroadcaster, *, pages: int = 1) -> None:
+async def auth(ws, broadcaster: SnapshotBroadcaster, *, token: str = TOKEN, pages: int = 1) -> None:
     """Authenticate and wait until the page is subscribed (`pages` in total)."""
-    await send(ws, "auth", token=TOKEN)
+    await send(ws, "auth", token=token)
     await until(lambda: broadcaster.subscribers == pages)
 
 
@@ -173,8 +168,9 @@ def sample(name: str, **labels: str) -> float:
     return REGISTRY.get_sample_value(name, labels) or 0.0
 
 
-def open_admin_connections() -> float:
-    return sample("ws_connections", role="admin")
+def open_pages() -> float:
+    """Open map pages of everyone who may have one."""
+    return sum(sample("ws_connections", role=role) for role in MAP_ROLES)
 
 
 async def dump(redis) -> dict[bytes, bytes]:
@@ -191,7 +187,7 @@ def positions(snapshot: dict) -> dict[int, tuple[float, float]]:
 
 
 class TestSnapshots:
-    async def test_admin_sees_the_drivers_and_their_new_positions(
+    async def test_page_shows_the_drivers_and_their_new_positions(
         self, ws_app, redis, store, broadcaster
     ):
         await make_live_driver(redis, store, driver_id=1, place=CENTRE)
@@ -226,7 +222,7 @@ class TestSnapshots:
 
         await until(lambda: broadcaster.subscribers == 0)
 
-    async def test_watching_admin_changes_nothing_in_redis(
+    async def test_watching_page_changes_nothing_in_redis(
         self, ws_app, redis, store, broadcaster, monkeypatch
     ):
         await make_live_driver(redis, store, driver_id=1)
@@ -272,6 +268,32 @@ class TestHandshake:
 
             assert await expect_close(ws) == 4401
 
+    async def test_details_of_a_bad_auth_message_go_to_the_log_not_to_the_client(
+        self, ws_app, caplog
+    ):
+        # The client picks the field name; a close frame has no room for a long one.
+        name = "x" * 200
+
+        async with connect() as ws:
+            await send(ws, "auth", token=TOKEN, **{name: 1})
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                await receive(ws)
+
+        assert exc_info.value.code == 4401
+        assert exc_info.value.reason == "invalid auth message"
+        assert "invalid auth message: 'data.xxx" in caplog.text
+
+    @pytest.mark.parametrize("role", MAP_ROLES)
+    async def test_dispatchers_and_admins_get_the_map(self, ws_app, broadcaster, role, caplog):
+        caplog.set_level(logging.INFO, logger="app.ws.dispatcher")
+
+        async with connect() as ws:
+            await auth(ws, broadcaster, token=f"dev:{role}:7")
+            await tick_and_receive(ws, broadcaster)
+
+        assert f"Dispatcher map opened by {role} 7" in caplog.text
+        assert f"Dispatcher map closed by {role} 7" in caplog.text
+
     @pytest.mark.parametrize("token", ["dev:driver:1", "dev:passenger:1"])
     async def test_other_roles_close_with_4403(self, ws_app, token):
         async with connect() as ws:
@@ -286,6 +308,66 @@ class TestHandshake:
             await send(ws, "auth", token=TOKEN)
 
             assert await expect_close(ws) == 4401
+
+
+# ---------------------------------------------------------------------------
+# Real access tokens
+# ---------------------------------------------------------------------------
+
+
+class TestDjangoTokens:
+    """With DEV_AUTH off, as in production: only tokens signed by Django get in."""
+
+    @pytest.fixture(autouse=True)
+    def dev_auth(self, monkeypatch):
+        monkeypatch.setattr(config, "DEV_AUTH", False)
+
+    @pytest.mark.parametrize("role", MAP_ROLES)
+    async def test_dispatchers_and_admins_get_the_map(
+        self, ws_app, broadcaster, jwt_private_key, role
+    ):
+        async with connect() as ws:
+            await auth(ws, broadcaster, token=make_access_token(jwt_private_key, role=role))
+
+            await tick_and_receive(ws, broadcaster)
+
+    @pytest.mark.parametrize("role", ["driver", "passenger"])
+    async def test_other_roles_close_with_4403(self, ws_app, jwt_private_key, role):
+        async with connect() as ws:
+            await send(ws, "auth", token=make_access_token(jwt_private_key, role=role))
+
+            assert await expect_close(ws) == 4403
+
+    async def test_longest_name_fits_the_message_limit(self, ws_app, broadcaster, jwt_private_key):
+        # 300 characters is the most Django allows, and an emoji takes the most bytes.
+        token = make_access_token(jwt_private_key, role="dispatcher", name="\N{TAXI}" * 300)
+
+        async with connect() as ws:
+            await auth(ws, broadcaster, token=token)
+
+    @pytest.mark.parametrize(
+        ("claims", "code"),
+        [
+            ({"expires_in_s": -60}, 4410),
+            ({"token_type": "refresh"}, 4401),
+            ({"token_type": "refresh", "expires_in_s": -60}, 4401),
+            ({"exp": 10**400}, 4401),
+        ],
+        ids=["expired", "refresh token", "expired refresh token", "exp out of range"],
+    )
+    async def test_unusable_token_closes_the_page(self, ws_app, jwt_private_key, claims, code):
+        async with connect() as ws:
+            await send(ws, "auth", token=make_access_token(jwt_private_key, role="admin", **claims))
+
+            assert await expect_close(ws) == code
+
+    async def test_fresh_token_renews_the_page(self, ws_app, broadcaster, jwt_private_key):
+        async with connect() as ws:
+            await auth(ws, broadcaster, token=make_access_token(jwt_private_key, role="admin"))
+
+            await send(ws, "auth", token=make_access_token(jwt_private_key, role="admin"))
+
+            assert await receive(ws) == {"type": "auth_renewed", "data": {}}
 
 
 # ---------------------------------------------------------------------------
@@ -307,7 +389,7 @@ class TestTabs:
     # Each tab gets its own task, as in a browser: a transport cannot be left from a
     # task other than the one that opened it.
 
-    async def test_two_tabs_of_one_admin_both_get_snapshots(self, ws_app, broadcaster):
+    async def test_two_tabs_of_one_user_both_get_snapshots(self, ws_app, broadcaster):
         first_open = asyncio.Event()
 
         async def first_tab() -> dict:
@@ -332,6 +414,7 @@ class TestTabs:
         assert snapshot["type"] == "dispatcher_snapshot"
 
     async def test_tab_above_the_limit_closes_with_1013(self, ws_app, broadcaster, monkeypatch):
+        # One limit for both roles: an admin's open tab leaves no room for a dispatcher's.
         monkeypatch.setattr(config, "DISPATCHER_MAX_CONNECTIONS", 1)
         first_open, second_closed = asyncio.Event(), asyncio.Event()
 
@@ -347,7 +430,7 @@ class TestTabs:
 
         try:
             async with connect() as second:
-                await send(second, "auth", token=TOKEN)
+                await send(second, "auth", token="dev:dispatcher:7")
 
                 assert await expect_close(second) == 1013
         finally:
@@ -422,7 +505,7 @@ class TestMessages:
 
 
 class TestLimits:
-    async def test_message_over_4_kb_closes_with_1009(self, ws_app, broadcaster):
+    async def test_message_over_the_size_limit_closes_with_1009(self, ws_app, broadcaster):
         async with connect() as ws:
             await auth(ws, broadcaster)
 
@@ -480,20 +563,171 @@ class TestLimits:
 
 
 # ---------------------------------------------------------------------------
+# The token's expiry
+# ---------------------------------------------------------------------------
+
+
+class TestTokenExpiry:
+    @pytest.mark.parametrize("role", [Role.DISPATCHER, Role.ADMIN])
+    async def test_silent_page_closes_with_4410_counted_and_logged_with_its_role(
+        self, ws_app, broadcaster, token_lives, role, caplog
+    ):
+        caplog.set_level(logging.INFO)
+        before = sample("ws_closes_total", role=role, code="4410")
+        token_lives(SHORT_TIMEOUT_S, role=role)
+
+        async with connect() as ws:
+            await send(ws, "auth", token=TOKEN)
+
+            assert await expect_close(ws) == 4410
+
+        assert sample("ws_closes_total", role=role, code="4410") == before + 1
+        assert f"with 4410 ({role} 1): token expired" in caplog.text
+
+    async def test_snapshots_and_messages_do_not_put_the_expiry_off(
+        self, ws_app, snapshot_loop, token_lives, monkeypatch
+    ):
+        monkeypatch.setattr(config, "DISPATCHER_SNAPSHOT_INTERVAL_S", SHORT_TIMEOUT_S / 5)
+        token_lives(ROOMY_LIFETIME_S, role=Role.DISPATCHER)
+        types = []
+
+        async def ping_forever(ws) -> None:
+            # About 5 pings in the token's life: within the WS_MSG_BURST of 10.
+            while True:
+                await asyncio.sleep(ROOMY_LIFETIME_S / 5)
+                await send(ws, "ping")
+
+        async with connect() as ws:
+            await send(ws, "auth", token=TOKEN)
+            pings = asyncio.create_task(ping_forever(ws))
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                while True:
+                    types.append((await receive(ws))["type"])
+            pings.cancel()
+            # It may also have failed on the closed socket.
+            await asyncio.gather(pings, return_exceptions=True)
+
+        assert exc_info.value.code == 4410
+        assert types.count("dispatcher_snapshot") >= 2
+        assert types.count("pong") >= 2
+
+    async def test_idle_timeout_before_the_expiry_closes_with_4000(
+        self, ws_app, broadcaster, token_lives, monkeypatch
+    ):
+        monkeypatch.setattr(config, "WS_IDLE_TIMEOUT_S", SHORT_TIMEOUT_S)
+        token_lives(60, role=Role.DISPATCHER)
+
+        async with connect() as ws:
+            await auth(ws, broadcaster)
+
+            assert await expect_close(ws) == 4000
+
+
+class TestTokenRenewal:
+    async def test_renewed_page_keeps_getting_snapshots_past_the_old_expiry(
+        self, ws_app, broadcaster, token_lives, monkeypatch
+    ):
+        receives = subscriptions = 0
+        subscribe = broadcaster.subscribe
+
+        async def counted_receive(websocket):
+            nonlocal receives
+            receives += 1
+            return await receive_raw(websocket)
+
+        def counted_subscribe():
+            nonlocal subscriptions
+            subscriptions += 1
+            return subscribe()
+
+        monkeypatch.setattr(dispatcher, "receive_raw", counted_receive)
+        monkeypatch.setattr(broadcaster, "subscribe", counted_subscribe)
+        token_lives(ROOMY_LIFETIME_S, role=Role.DISPATCHER)
+        async with connect() as ws:
+            await auth(ws, broadcaster)
+            token_lives(60, role=Role.DISPATCHER)
+
+            await send(ws, "auth", token="fresh")
+
+            assert await receive(ws) == {"type": "auth_renewed", "data": {}}
+            await asyncio.sleep(ROOMY_LIFETIME_S)
+            await tick_and_receive(ws, broadcaster)
+            # The same subscription, and one receive per message: nothing was restarted.
+            assert subscriptions == 1
+            assert receives == 2
+
+    async def test_renewed_page_closes_when_the_new_token_expires(
+        self, ws_app, broadcaster, token_lives
+    ):
+        token_lives(60, role=Role.DISPATCHER)
+        async with connect() as ws:
+            await auth(ws, broadcaster)
+            token_lives(SHORT_TIMEOUT_S, role=Role.DISPATCHER)
+
+            await send(ws, "auth", token="fresh")
+
+            assert (await receive(ws))["type"] == "auth_renewed"
+            assert await expect_close(ws) == 4410
+
+    async def test_refused_token_is_an_error_and_the_old_expiry_stays(
+        self, ws_app, broadcaster, token_lives
+    ):
+        token_lives(ROOMY_LIFETIME_S, role=Role.DISPATCHER)
+        async with connect() as ws:
+            await auth(ws, broadcaster)
+            # The same user, but the map was opened by a dispatcher.
+            token_lives(60, role=Role.ADMIN)
+
+            await send(ws, "auth", token="of another role")
+
+            assert await receive(ws) == {
+                "type": "error",
+                "data": {"code": "auth_failed", "message": "the token was not accepted"},
+            }
+            await tick_and_receive(ws, broadcaster)
+            assert await expect_close(ws) == 4410
+
+    async def test_renewal_that_arrives_together_with_the_deadline_is_in_time(
+        self, ws_app, broadcaster, token_lives, monkeypatch
+    ):
+        async def receive_at_the_deadline(websocket):
+            raw = await receive_raw(websocket)
+            if '"auth"' in raw:
+                # Block the event loop: the message and the timeout are ready at once.
+                time.sleep(ROOMY_LIFETIME_S)
+            return raw
+
+        monkeypatch.setattr(dispatcher, "receive_raw", receive_at_the_deadline)
+        token_lives(ROOMY_LIFETIME_S, role=Role.DISPATCHER)
+        async with connect() as ws:
+            await auth(ws, broadcaster)
+            token_lives(60, role=Role.DISPATCHER)
+
+            await send(ws, "auth", token="fresh")
+
+            assert (await receive(ws))["type"] == "auth_renewed"
+            await tick_and_receive(ws, broadcaster)
+
+
+# ---------------------------------------------------------------------------
 # Metrics
 # ---------------------------------------------------------------------------
 
 
 class TestMetrics:
-    async def test_open_pages_are_counted_after_auth(self, ws_app, broadcaster):
-        before = open_admin_connections()
+    @pytest.mark.parametrize("role", MAP_ROLES)
+    async def test_open_pages_are_counted_after_auth_by_role(self, ws_app, broadcaster, role):
+        before = sample("ws_connections", role=role)
+        all_before = open_pages()
 
         async with connect() as ws:
-            await auth(ws, broadcaster)
-            during = open_admin_connections()
+            await auth(ws, broadcaster, token=f"dev:{role}:7")
+            during = sample("ws_connections", role=role)
+            all_during = open_pages()
 
         assert during == before + 1
-        await until(lambda: open_admin_connections() == before)
+        assert all_during == all_before + 1  # and not under the other role too
+        await until(lambda: sample("ws_connections", role=role) == before)
 
     async def test_close_before_auth_is_counted_with_unknown_role(self, ws_app, monkeypatch):
         monkeypatch.setattr(config, "WS_AUTH_TIMEOUT_S", SHORT_TIMEOUT_S)
@@ -504,20 +738,22 @@ class TestMetrics:
 
         assert sample("ws_closes_total", role="unknown", code="4408") == before + 1
 
-    async def test_close_after_auth_is_counted_with_the_admin_role(
-        self, ws_app, broadcaster, monkeypatch
+    @pytest.mark.parametrize("role", MAP_ROLES)
+    async def test_close_after_auth_is_counted_and_logged_with_the_role(
+        self, ws_app, broadcaster, monkeypatch, caplog, role
     ):
         monkeypatch.setattr(config, "DISPATCHER_MAX_CONNECTIONS", 0)
-        before = sample("ws_closes_total", role="admin", code="1013")
-        connections = open_admin_connections()
+        before = sample("ws_closes_total", role=role, code="1013")
+        connections = open_pages()
 
         async with connect() as ws:
-            await send(ws, "auth", token=TOKEN)
+            await send(ws, "auth", token=f"dev:{role}:7")
             await expect_close(ws)
 
-        assert sample("ws_closes_total", role="admin", code="1013") == before + 1
+        assert sample("ws_closes_total", role=role, code="1013") == before + 1
+        assert f"Closing dispatcher WebSocket with 1013 ({role} 7)" in caplog.text
         # Counted after auth, so taken back on the way out too.
-        await until(lambda: open_admin_connections() == connections)
+        await until(lambda: open_pages() == connections)
 
 
 # ---------------------------------------------------------------------------
@@ -526,7 +762,7 @@ class TestMetrics:
 
 
 class SnapshotSocket:
-    """An admin page on a stand-in socket: authenticates, sends `frames`, then says
+    """A map page on a stand-in socket: authenticates, sends `frames`, then says
     nothing more. Sending raises `send_fails`, or waits forever if it is None (a link
     that takes nothing). The close frame raises `close_fails` if given, or waits
     forever if `close_hangs` (as on a real stuck link, where it queues behind the
@@ -594,13 +830,13 @@ async def run_until_the_first_snapshot_is_sent(socket, broadcaster, clock) -> No
 @pytest.mark.usefixtures("lets_go_of_everything")
 class TestSessionEnds:
     async def test_page_that_vanished_mid_send_is_cleaned_up(self, broadcaster, clock):
-        connections = open_admin_connections()
+        connections = open_pages()
         socket = SnapshotSocket(send_fails=StarletteWebSocketDisconnect(1006))
 
         await run_until_the_first_snapshot_is_sent(socket, broadcaster, clock)
 
         assert broadcaster.subscribers == 0
-        assert open_admin_connections() == connections
+        assert open_pages() == connections
         assert socket.closed_with is None  # nobody to send a close frame to
 
     async def test_unexpected_error_closes_with_1011_and_is_logged(
@@ -616,11 +852,34 @@ class TestSessionEnds:
         assert "Dispatcher map session of admin 1 failed" in caplog.text
         assert broadcaster.subscribers == 0
 
+    async def test_no_snapshot_is_sent_once_the_token_has_expired(
+        self, broadcaster, clock, token_lives
+    ):
+        # A ping and a snapshot are ready at once, and the token expires while the pong
+        # is being sent: the snapshot must not follow it.
+        token_lives(ROOMY_LIFETIME_S, role=Role.DISPATCHER)
+        other_page = broadcaster.subscribe()  # keeps the snapshot for the next page
+        assert await broadcaster.tick()
+        gate = asyncio.Event()
+        ping = json.dumps({"type": "ping", "data": {}})
+        socket = SnapshotSocket(frames=(ping,), send_gate=gate)
+        session = asyncio.create_task(DispatcherSession(socket, broadcaster, clock).run())
+
+        await until(lambda: socket.sends == 1)
+        await asyncio.sleep(ROOMY_LIFETIME_S)
+        gate.set()
+        async with asyncio.timeout(1):
+            await session
+
+        assert [json.loads(text)["type"] for text in socket.sent] == ["pong"]
+        assert socket.closed_with == 4410
+        broadcaster.unsubscribe(other_page)
+
 
 @pytest.fixture
 def short_send_timeouts(monkeypatch):
-    monkeypatch.setattr(config, "DISPATCHER_SEND_TIMEOUT_S", SHORT_TIMEOUT_S)
-    monkeypatch.setattr(config, "DISPATCHER_CLOSE_TIMEOUT_S", SHORT_TIMEOUT_S)
+    monkeypatch.setattr(config, "WS_SEND_TIMEOUT_S", SHORT_TIMEOUT_S)
+    monkeypatch.setattr(config, "WS_CLOSE_TIMEOUT_S", SHORT_TIMEOUT_S)
 
 
 @pytest.mark.usefixtures("lets_go_of_everything")
@@ -629,7 +888,7 @@ class TestSlowPages:
         self, broadcaster, clock, short_send_timeouts, caplog
     ):
         before = sample("ws_closes_total", role="admin", code="1013")
-        connections = open_admin_connections()
+        connections = open_pages()
         socket = SnapshotSocket()
 
         await run_until_the_first_snapshot_is_sent(socket, broadcaster, clock)
@@ -638,7 +897,7 @@ class TestSlowPages:
         assert sample("ws_closes_total", role="admin", code="1013") == before + 1
         assert "does not keep up" in caplog.text
         assert broadcaster.subscribers == 0
-        assert open_admin_connections() == connections
+        assert open_pages() == connections
 
     async def test_page_that_catches_up_sends_only_the_latest_snapshot(self, broadcaster, clock):
         gate = asyncio.Event()

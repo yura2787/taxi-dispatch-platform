@@ -5,7 +5,8 @@ them (subscriptions and their limit, failures, metrics, the loop and its schedul
 The broadcaster gets a stand-in DriverStore: what it reads from Redis is covered by
 test_live_drivers.py. Time is FakeClock, and a waiting task is given a chance to
 run with yields to the event loop (asyncio.sleep(0)). Only the loop runs on real
-time, with the interval shortened to 0.05 s (like the WebSocket timeouts).
+time, with the interval shortened to 0.05 s (like the WebSocket timeouts); the test of
+its schedule moves the event loop's clock itself (LoopClock).
 """
 
 import asyncio
@@ -170,14 +171,11 @@ class StubStore:
         self.live = live
         self.failing = False
         self.reads = 0
-        # When each read started, on the event loop's clock (the one run() uses).
-        self.read_at: list[float] = []
         # Set it to hold a read until the test lets it finish (release.set()).
         self.release: asyncio.Event | None = None
 
     async def live_drivers(self) -> LiveDrivers:
         self.reads += 1
-        self.read_at.append(asyncio.get_running_loop().time())
         if self.release is not None:
             await self.release.wait()
         if self.failing:
@@ -434,12 +432,6 @@ async def reading(store: StubStore) -> None:
             await asyncio.sleep(0)
 
 
-async def until_reads(store: StubStore, reads: int) -> None:
-    async with asyncio.timeout(2):
-        while store.reads < reads:
-            await asyncio.sleep(0)
-
-
 async def next_snapshot(slot: SnapshotSlot) -> str:
     async with asyncio.timeout(1):
         return await slot.wait()
@@ -570,36 +562,56 @@ class TestRun:
         assert store.reads == 1
 
 
-class TestLoopSchedule:
-    # Real time: run() schedules on the event loop's clock. The margins are a large
-    # share of the interval, so only a broken schedule fails, not a slow machine.
-    INTERVAL_S = 0.2
+class LoopClock:
+    """The event loop's own clock, standing still until the test moves it: timers of the
+    loop are due by it, however slow the machine is."""
 
+    def __init__(self, started: float) -> None:
+        self._started = started
+        self._now = started
+
+    def time(self) -> float:
+        return self._now
+
+    async def move_to(self, intervals: float) -> None:
+        """Set the clock to this many snapshot intervals after the start, and let
+        everything that is due by then run."""
+        self._now = self._started + intervals * config.DISPATCHER_SNAPSHOT_INTERVAL_S
+        # More than enough for a timer to fire and the tick after it to start. No
+        # asyncio.timeout() here: its deadline would stand still too.
+        for _ in range(50):
+            await asyncio.sleep(0)
+
+
+@pytest.fixture
+async def loop_clock(running, monkeypatch):
+    # After `running`, so real time is back before that one stops the loop.
+    loop = asyncio.get_running_loop()
+    clock = LoopClock(loop.time())
+    with monkeypatch.context() as patch:
+        patch.setattr(loop, "time", clock.time)
+        yield clock
+
+
+class TestLoopSchedule:
     async def test_slow_tick_keeps_the_schedule_without_a_burst(
-        self, broadcaster, store, running, monkeypatch
+        self, broadcaster, store, loop_clock
     ):
-        monkeypatch.setattr(config, "DISPATCHER_SNAPSHOT_INTERVAL_S", self.INTERVAL_S)
-        loop = asyncio.get_running_loop()
         store.release = asyncio.Event()
         broadcaster.subscribe()
-        await until_reads(store, 1)
-        started = store.read_at[0]
+        await loop_clock.move_to(0)
+        assert store.reads == 1
+
         # The first read takes almost three intervals (a stalled Redis).
-        loop.call_at(started + 2.9 * self.INTERVAL_S, store.release.set)
-        await store.release.wait()
-        store.release = None
-        released = loop.time()
+        await loop_clock.move_to(2.9)
+        store.release.set()
+        await loop_clock.move_to(2.9)  # the clock stays; the slow tick ends
 
-        await until_reads(store, 2)
-        # A catch-up burst would follow at once; the next real tick is 1 interval away.
-        await asyncio.sleep(0.25 * self.INTERVAL_S)
-
-        # The next tick is on the original grid (3 intervals after the first), not one
-        # interval after the slow one ended, and the ticks missed are not run at once.
-        # A schedule restarted from the slow tick would put it 1 interval after the
-        # release, i.e. at about 3.9 intervals; a late wake-up alone stays far below.
-        assert store.read_at[1] - released < 0.5 * self.INTERVAL_S
-        assert 2.9 * self.INTERVAL_S <= store.read_at[1] - started < 3.5 * self.INTERVAL_S
+        # The ticks missed at 1 and 2 are not run at once, and the next one is on the
+        # original grid, at 3: not one interval after the slow one ended, at 3.9.
+        await loop_clock.move_to(2.99)
+        assert store.reads == 1
+        await loop_clock.move_to(3.01)
         assert store.reads == 2
 
 

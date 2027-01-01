@@ -81,6 +81,7 @@ describe('isFinalClose', () => {
   it.each([
     [4000, 'idle'],
     [4408, 'auth timeout'],
+    [4410, 'token expired'],
     [1011, 'internal error'],
     [1013, 'try again later'],
     [1006, 'connection lost'],

@@ -186,8 +186,11 @@ class LoginSerializer(serializers.Serializer):
 class RefreshTokenSerializer(serializers.Serializer):
     """The body of a refresh and of a logout: just the refresh token."""
 
-    # A real token is a few hundred ASCII characters; the cap keeps garbage short.
-    refresh = serializers.CharField(max_length=4096, validators=TEXT)
+    # The cap keeps garbage short, but must fit every real token, or its user can neither
+    # refresh nor log out. A token carries the user's name with non-ASCII characters
+    # written as \uXXXX. Measured: about 700 characters with an ordinary Latin name, 5500
+    # with the longest one the form takes (300 emoji).
+    refresh = serializers.CharField(max_length=8192, validators=TEXT)
 
 
 class PassengerProfileSerializer(serializers.ModelSerializer):

@@ -89,6 +89,8 @@ class ErrorCode(StrEnum):
     INVALID_MESSAGE = "invalid_message"
     UNKNOWN_TYPE = "unknown_type"
     ALREADY_AUTHENTICATED = "already_authenticated"
+    # The token sent to renew an open connection was refused; the old expiry stays.
+    AUTH_FAILED = "auth_failed"
     NOT_ONLINE = "not_online"
     NOT_ELIGIBLE = "not_eligible"
     BUSY = "busy"
@@ -107,6 +109,9 @@ class CloseCode(IntEnum):
     AUTH_TIMEOUT = 4408
     # A newer connection of the same user took over.
     SUPERSEDED = 4409
+    # The token is genuine but expired, at the handshake or on an open connection: the
+    # client gets a fresh one and reconnects. Not 4401, which means a new login.
+    TOKEN_EXPIRED = 4410
     POLICY_VIOLATION = 1008
     MESSAGE_TOO_BIG = 1009
     INTERNAL_ERROR = 1011
@@ -204,6 +209,13 @@ class StateSnapshotMessage(BaseModel):
 
 class PongMessage(BaseModel):
     type: Literal["pong"] = "pong"
+    data: EmptyData = EmptyData()
+
+
+class AuthRenewedMessage(BaseModel):
+    """The connection now lives as long as the token the client has just sent."""
+
+    type: Literal["auth_renewed"] = "auth_renewed"
     data: EmptyData = EmptyData()
 
 

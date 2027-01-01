@@ -10,8 +10,9 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from redis.exceptions import RedisError
 
 from app import config
-from app.auth import warn_if_dev_auth
+from app.auth import JwtAuthenticator, set_jwt_authenticator, warn_if_dev_auth
 from app.clock import Clock
+from app.keys import load_public_keys
 from app.redis_client import create_redis
 from app.services.drivers import DriverStore
 from app.services.osrm import CITY_CENTRE, NoRoute, OsrmClient, OsrmUnavailable
@@ -33,6 +34,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # or startup fails halfway: only what was created, in reverse order, and a close
     # that fails does not skip the ones after it.
     async with AsyncExitStack() as cleanup:
+        # First: without the keys there is no point in starting, and nothing to close yet.
+        set_jwt_authenticator(JwtAuthenticator(load_public_keys(config.JWT_PUBLIC_KEY_PATHS)))
+        cleanup.callback(set_jwt_authenticator, None)
         app.state.redis = create_redis()
         cleanup.push_async_callback(app.state.redis.aclose)
         # The HTTP client is what holds connections: it is closed even if wrapping it fails.

@@ -41,8 +41,9 @@ jwt-keys:
 		echo "JWT keys written to keys/."; \
 	fi
 
-# Docker mounts a missing file as a new empty directory with its name, and Django
-# then fails with an unreadable error, so `make up` stops here instead.
+# Docker mounts a missing file as a new empty directory with its name, and `make jwt-keys`
+# then refuses to write there, so every target that may start django or realtime stops
+# here instead.
 check-jwt-keys:
 	@if [ ! -f $(JWT_PRIVATE_KEY) ] || [ ! -f $(JWT_PUBLIC_KEY) ]; then \
 		printf '\033[31m%s\033[0m\n' "No JWT keys - run 'make jwt-keys' first."; \
@@ -70,7 +71,7 @@ duration ?=
 flaky ?= 0.05
 # Built on its own: `run --build` would also rebuild and recreate the services the
 # simulator depends on (and recreate realtime without the load test settings).
-sim: check-osrm-map
+sim: check-osrm-map check-jwt-keys
 	$(MAKE) seed-drivers n=$(drivers) first=$(first)
 	docker compose --profile sim build simulator
 	docker compose --profile sim run --rm simulator python -m sim run \
@@ -95,7 +96,7 @@ load_flaky = $(or $(if $(call given,flaky),$(flaky)),0)
 # upstreams per request), and --no-deps below starts nothing: a dependency started
 # by `run` would come from docker-compose.yml alone, i.e. realtime with --reload.
 # --strict: the summary is printed either way, and the exit code tells a clean run.
-loadtest: check-osrm-map
+loadtest: check-osrm-map check-jwt-keys
 	docker compose --profile sim build simulator
 	@trap 'rc=$$?; docker compose up -d --wait realtime || \
 		{ echo "realtime is still in load test mode: run make up" >&2; [ $$rc -ne 0 ] || rc=1; }; \

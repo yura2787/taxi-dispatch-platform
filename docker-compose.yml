@@ -2,6 +2,8 @@
 # version that serves it, so osrm-prepare and osrm both use this anchor.
 x-osrm-image: &osrm-image ghcr.io/project-osrm/osrm-backend:v26.4.0
 
+# Every published port is bound to 127.0.0.1: with DEV_AUTH and a Redis without a password,
+# anyone on the same network could otherwise read the data or connect as any user.
 services:
   postgres:
     image: postgis/postgis:16-3.4
@@ -11,7 +13,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     ports:
-      - "${POSTGRES_PORT}:5432"
+      - "127.0.0.1:${POSTGRES_PORT}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -24,7 +26,7 @@ services:
     image: redis:7
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "${REDIS_PORT}:6379"
+      - "127.0.0.1:${REDIS_PORT}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -47,8 +49,8 @@ services:
       # DB 1: Django's cache (rate limits), apart from the realtime state in DB 0.
       DJANGO_CACHE_URL: redis://redis:6379/1
     ports:
-      # This machine only: the IP rate limits trust the address nginx forwards, so a
-      # client reaching Django past nginx could make up a new one for every request.
+      # Also because the IP rate limits trust the address nginx forwards: a client
+      # reaching Django past nginx could make up a new one for every request.
       - "127.0.0.1:${DJANGO_PORT}:8000"
     volumes:
       - ./core:/app
@@ -62,17 +64,29 @@ services:
 
   realtime:
     build: ./realtime
-    # --ws-max-size: keep in sync with WS_MAX_MESSAGE_BYTES in realtime/app/config.py.
-    command: uvicorn app.main:app --reload --host 0.0.0.0 --port 8001 --ws-max-size 4096
+    # --ws-*: keep in sync with WS_MAX_MESSAGE_BYTES in realtime/app/config.py, which
+    # also explains why compression is off. --timeout-graceful-shutdown and
+    # stop_grace_period: see DISPATCHER_STOP_TIMEOUT_S there. --ws: limits frames per
+    # connection, see realtime/app/ws/protocol.py.
+    command: >-
+      uvicorn app.main:app --reload --host 0.0.0.0 --port 8001
+      --ws app.ws.protocol:LimitedWebSocketProtocol
+      --ws-max-size 8192 --ws-per-message-deflate false
+      --timeout-graceful-shutdown 3
+    stop_grace_period: 10s
     environment:
       REDIS_URL: redis://redis:6379/0
       OSRM_URL: http://osrm:5000
       # Unsigned dev tokens for WebSocket auth; never set outside local development.
       DEV_AUTH: "1"
+      # Checks the tokens that django signs. Comma-separated: two keys during a rotation.
+      JWT_PUBLIC_KEY_PATHS: /keys/jwt_public.pem
     ports:
-      - "${REALTIME_PORT}:8001"
+      - "127.0.0.1:${REALTIME_PORT}:8001"
     volumes:
       - ./realtime:/app
+      # This file only, never the keys/ folder: it holds the private key too.
+      - ./keys/jwt_public.pem:/keys/jwt_public.pem:ro
     # No depends_on osrm: realtime must work (with degraded routing) without it.
     depends_on:
       redis:
@@ -154,7 +168,7 @@ services:
   nginx:
     image: nginx:1.27-alpine
     ports:
-      - "${NGINX_PORT}:80"
+      - "127.0.0.1:${NGINX_PORT}:80"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:

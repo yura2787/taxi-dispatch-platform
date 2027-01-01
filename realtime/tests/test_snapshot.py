@@ -1,6 +1,6 @@
 """The dispatcher endpoint's messages: the dispatcher_snapshot built from the live
 drivers (its JSON contract, rounding, order, an empty city) and the parsing of what
-the admin's page may send. Unit tests: no Redis, no app."""
+the map page may send. Unit tests: no Redis, no app."""
 
 import json
 

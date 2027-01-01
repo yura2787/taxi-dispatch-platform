@@ -12,6 +12,8 @@ dependencies = [
     # it the pure-Python parser spends ~20 ms of event loop per dispatcher snapshot of
     # 1000 drivers, and the drivers' points wait behind it (measured in a load test).
     "hiredis>=3.2,<4",
+    "pyjwt[crypto]>=2.10,<3",
+    "cryptography>=46,<52",
 ]
 
 [dependency-groups]
